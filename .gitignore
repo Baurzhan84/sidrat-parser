@@ -1,0 +1,13 @@
+.env
+.claude/
+.venv/
+__pycache__/
+*.pyc
+.parse_cache/
+.idea/
+*.log
+*.log.err
+*.err
+*.out
+run_*.log*
+parse_run_log*.txt
