@@ -255,6 +255,8 @@ def save_tender(rec: dict):
             %(pdf_advance_pct)s,%(pdf_payment_terms)s,%(is_domestic_producer)s
         )
         ON CONFLICT (number) DO UPDATE SET
+            date_start=EXCLUDED.date_start,
+            date_end=EXCLUDED.date_end,
             keyword=EXCLUDED.keyword,
             region_name=EXCLUDED.region_name,
             logistics_zone=EXCLUDED.logistics_zone,
@@ -748,6 +750,34 @@ def parse_tab_contracts(driver, base_url):
     return result
 
 
+def parse_tab_general(driver, base_url):
+    """
+    Базовая страница объявления (без ?tab=) — вкладка "Общее":
+    "Дата и время начала приема заявок" → date_start
+    "Дата и время окончания приема заявок" → date_end
+    Реестр лотов (/ru/search/lots) этих дат не содержит вообще — единственное
+    место, где они доступны, это сама страница объявления.
+    """
+    result = {"date_start": "", "date_end": ""}
+
+    if not safe_get(driver, base_url, "table, body"):
+        return result
+
+    for table in driver.find_elements(By.CSS_SELECTOR, "table"):
+        for row in table.find_elements(By.CSS_SELECTOR, "tr"):
+            cells = row.find_elements(By.TAG_NAME, "td")
+            if len(cells) < 2:
+                continue
+            label = _norm_header(cells[0].text)
+            value = cells[1].text.strip()
+            if "начала приема заявок" in label or "начала приёма заявок" in label:
+                result["date_start"] = value
+            elif "окончания приема заявок" in label or "окончания приёма заявок" in label:
+                result["date_end"] = value
+
+    return result
+
+
 def parse_contract_detail(driver, contract_url, actual_paid_price_known=0.0):
     """
     Страница договора (egzcontract/cpublic/show/{id}) — вкладка "Общее":
@@ -997,6 +1027,14 @@ def parse_detail(driver, rec):
         return rec
 
     base_url = rec["url"].split("?")[0]
+
+    # --- Базовая страница объявления: даты начала/окончания приёма заявок ---
+    general = parse_tab_general(driver, base_url)
+    if general.get("date_start"):
+        rec["date_start"] = general["date_start"]
+    if general.get("date_end"):
+        rec["date_end"] = general["date_end"]
+    pause(DETAIL_PAUSE_MIN, DETAIL_PAUSE_MAX)
 
     # --- Вкладка Лоты ---
     lots = parse_tab_lots(driver, base_url)
