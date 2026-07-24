@@ -580,11 +580,25 @@ def detect_region(text):
             return {"kato": kato, **LOGISTICS.get(kato, LOGISTICS_DEFAULT)}
     return {"kato": "", **LOGISTICS_DEFAULT}
 
-def parse_tab_lots(driver, base_url):
+def parse_tab_lots(driver, base_url, lot_number="", keyword=""):
     """
     Вкладка Лоты (?tab=lots):
     Таблица: № п/п | Номер лота | Заказчик | Наименование |
              Доп. характеристика | Цена за ед. | Кол-во | Ед. изм. | Плановая сумма | ...
+
+    Для "объединённых лотов" (номер вида NNNNNNNN-ОЛ-...) эта же вкладка вместо
+    "Номер лота" показывает "Номер пункта плана" — под ОДНИМ номером лота
+    перечислено НЕСКОЛЬКО разных товаров (например моющие средства + мыло +
+    стиральный порошок одним списком), каждый своей строкой со своими qty/price.
+    Раньше код молча брал первую строку с qty>0 — для объединённых лотов это
+    почти всегда был случайный, не тот товар, который вообще искали по keyword.
+
+    Сопоставление строки таблицы с нужным товаром, по приоритету:
+      1) точное совпадение "Номер лота" == lot_number (обычные, не объединённые лоты);
+      2) fallback — текстовое совпадение по словам keyword в Наименование+Доп.характеристике
+         (для объединённых лотов, где номера лота на уровне строки просто нет);
+      3) fallback последней инстанции — первая строка с qty>0 (прежнее поведение),
+         чтобы не терять данные, если ни номер, ни текст не помогли определиться.
     """
     result = {"subject":"","unit":"","quantity":0.0,"unit_price_plan":0.0,"kato":"",
               "region_name":"","logistics_zone":"","delivery_cost":0,"priority":3,
@@ -600,52 +614,91 @@ def parse_tab_lots(driver, base_url):
                    "logistics_zone": reg["zone"], "delivery_cost": reg["cost"],
                    "priority": reg["priority"]})
 
+    _kw_stopwords = {"для","с","из","от","на","по","и","у","в","к","до","при","за","под","над","о","об"}
+    kw_words = [w for w in re.split(r"\s+", (keyword or "").lower())
+                if len(w) >= 3 and w not in _kw_stopwords]
+
     tables = driver.find_elements(By.CSS_SELECTOR, "table")
     for table in tables:
         headers = real_headers(table)
-        if any(h in " ".join(headers) for h in ["наименование","цена за ед","кол-во","ед. изм"]):
-            rows = table.find_elements(By.CSS_SELECTOR, "tbody tr")
-            for row in rows:
-                cells = row.find_elements(By.TAG_NAME, "td")
-                if len(cells) < 6: continue
-                try:
-                    name_idx = next((i for i,h in enumerate(headers) if "наименование" in h), 3)
-                    char_idx = next((i for i,h in enumerate(headers) if "характеристик" in h), 4)
-                    price_idx = next((i for i,h in enumerate(headers) if "цена за" in h), 5)
-                    qty_idx = next((i for i,h in enumerate(headers) if "кол" in h), 6)
-                    unit_idx = next((i for i,h in enumerate(headers) if "ед. изм" in h or "единица" in h), 7)
-                    adv_idx  = next((i for i,h in enumerate(headers) if "аванс" in h), None)
-                    del_idx  = next((i for i,h in enumerate(headers) if "срок поставки" in h), None)
-                    kato_idx = next((i for i,h in enumerate(headers) if "като" in h), None)
+        if not any(h in " ".join(headers) for h in ["наименование","цена за ед","кол-во","ед. изм"]):
+            continue
 
-                    subj = cells[char_idx].text.strip() or cells[name_idx].text.strip()
-                    unit = cells[unit_idx].text.strip() if len(cells) > unit_idx else ""
-                    qty  = to_num(cells[qty_idx].text) if len(cells) > qty_idx else 0
-                    price = to_num(cells[price_idx].text) if len(cells) > price_idx else 0
+        lot_col_idx = next((i for i,h in enumerate(headers) if "номер лота" in h), None)
 
-                    advance_pct = to_num(cells[adv_idx].text) if adv_idx is not None and len(cells) > adv_idx else 0.0
-                    delivery_text = cells[del_idx].text if del_idx is not None and len(cells) > del_idx else ""
-                    dd_m = re.search(r"(\d+)", delivery_text)
-                    delivery_days = int(dd_m.group(1)) if dd_m else 0
-                    kato_text = cells[kato_idx].text if kato_idx is not None and len(cells) > kato_idx else ""
+        candidates = []
+        rows = table.find_elements(By.CSS_SELECTOR, "tbody tr")
+        for row in rows:
+            cells = row.find_elements(By.TAG_NAME, "td")
+            if len(cells) < 6: continue
+            try:
+                name_idx = next((i for i,h in enumerate(headers) if "наименование" in h), 3)
+                char_idx = next((i for i,h in enumerate(headers) if "характеристик" in h), 4)
+                price_idx = next((i for i,h in enumerate(headers) if "цена за" in h), 5)
+                qty_idx = next((i for i,h in enumerate(headers) if "кол" in h), 6)
+                unit_idx = next((i for i,h in enumerate(headers) if "ед. изм" in h or "единица" in h), 7)
+                adv_idx  = next((i for i,h in enumerate(headers) if "аванс" in h), None)
+                del_idx  = next((i for i,h in enumerate(headers) if "срок поставки" in h), None)
+                kato_idx = next((i for i,h in enumerate(headers) if "като" in h), None)
 
-                    if qty > 0:
-                        result["subject"]         = subj
-                        result["unit"]            = unit
-                        result["quantity"]        = qty
-                        result["unit_price_plan"] = price
-                        result["advance_pct"]     = advance_pct
-                        result["delivery_days"]   = delivery_days
-                        if kato_text.strip():
-                            reg2 = detect_region(kato_text)
-                            if reg2["kato"]:
-                                result.update({"kato": reg2["kato"], "region_name": reg2["name"],
-                                               "logistics_zone": reg2["zone"], "delivery_cost": reg2["cost"],
-                                               "priority": reg2["priority"]})
-                        break
-                except Exception:
+                name_text = cells[name_idx].text.strip() if len(cells) > name_idx else ""
+                char_text = cells[char_idx].text.strip() if len(cells) > char_idx else ""
+                subj = char_text or name_text
+                unit = cells[unit_idx].text.strip() if len(cells) > unit_idx else ""
+                qty  = to_num(cells[qty_idx].text) if len(cells) > qty_idx else 0
+                price = to_num(cells[price_idx].text) if len(cells) > price_idx else 0
+
+                advance_pct = to_num(cells[adv_idx].text) if adv_idx is not None and len(cells) > adv_idx else 0.0
+                delivery_text = cells[del_idx].text if del_idx is not None and len(cells) > del_idx else ""
+                dd_m = re.search(r"(\d+)", delivery_text)
+                delivery_days = int(dd_m.group(1)) if dd_m else 0
+                kato_text = cells[kato_idx].text if kato_idx is not None and len(cells) > kato_idx else ""
+                row_lot_number = cells[lot_col_idx].text.strip() if lot_col_idx is not None and len(cells) > lot_col_idx else ""
+
+                if qty <= 0:
                     continue
-            break
+                candidates.append({
+                    "subject": subj, "unit": unit, "quantity": qty, "unit_price_plan": price,
+                    "advance_pct": advance_pct, "delivery_days": delivery_days,
+                    "kato_text": kato_text, "row_lot_number": row_lot_number,
+                    "match_text": f"{name_text} {char_text}".lower(),
+                })
+            except Exception:
+                continue
+
+        if not candidates:
+            continue
+
+        chosen = None
+
+        if lot_number:
+            exact = [c for c in candidates if c["row_lot_number"] and c["row_lot_number"] == lot_number]
+            if len(exact) == 1:
+                chosen = exact[0]
+
+        if chosen is None and kw_words:
+            scored = [(sum(1 for w in kw_words if w in c["match_text"]), c) for c in candidates]
+            scored = [(s, c) for s, c in scored if s > 0]
+            if scored:
+                scored.sort(key=lambda x: -x[0])
+                chosen = scored[0][1]
+
+        if chosen is None:
+            chosen = candidates[0]
+
+        result["subject"]         = chosen["subject"]
+        result["unit"]            = chosen["unit"]
+        result["quantity"]        = chosen["quantity"]
+        result["unit_price_plan"] = chosen["unit_price_plan"]
+        result["advance_pct"]     = chosen["advance_pct"]
+        result["delivery_days"]   = chosen["delivery_days"]
+        if chosen["kato_text"].strip():
+            reg2 = detect_region(chosen["kato_text"])
+            if reg2["kato"]:
+                result.update({"kato": reg2["kato"], "region_name": reg2["name"],
+                               "logistics_zone": reg2["zone"], "delivery_cost": reg2["cost"],
+                               "priority": reg2["priority"]})
+        break
 
     if result["quantity"] == 0:
         for pat in [r"(\d[\d\s,.]*)\s*(литр|л\.?\b|куб\.?\s*дм|мл\.?)",
@@ -1037,7 +1090,7 @@ def parse_detail(driver, rec):
     pause(DETAIL_PAUSE_MIN, DETAIL_PAUSE_MAX)
 
     # --- Вкладка Лоты ---
-    lots = parse_tab_lots(driver, base_url)
+    lots = parse_tab_lots(driver, base_url, lot_number=rec.get("number", ""), keyword=rec.get("keyword", ""))
     rec.update(lots)
     pause(DETAIL_PAUSE_MIN, DETAIL_PAUSE_MAX)
 
