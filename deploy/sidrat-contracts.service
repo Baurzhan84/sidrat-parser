@@ -1,0 +1,22 @@
+# Пилот парсера реестра договоров (contracts_parser.py).
+# Установка:
+#   sudo cp deploy/sidrat-contracts.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl start sidrat-contracts
+#   journalctl -u sidrat-contracts -f
+# При падении systemd перезапускает сервис; парсер продолжает с места остановки
+# (прогресс в contract_crawl_windows и contracts.fetch_state).
+[Unit]
+Description=SIDRAT contracts registry pilot (Astana, Aug 2026)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/sidrat-parser
+ExecStart=/opt/sidrat-parser/.venv/bin/python contracts_parser.py pilot --region astana --from 2026-08-01 --to 2026-09-01 --workers 3
+Restart=on-failure
+RestartSec=60
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
