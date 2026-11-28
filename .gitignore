@@ -11,3 +11,4 @@ __pycache__/
 *.out
 run_*.log*
 parse_run_log*.txt
+ai_council_state.json*
