@@ -20,7 +20,8 @@ if grep -qE '^COUNCIL_TELEGRAM_TOKEN=.+' /opt/sidrat-parser/.env 2>/dev/null; th
     if ! cmp -s deploy/ai-council.service "$UNIT"; then
         cp deploy/ai-council.service "$UNIT"
         systemctl daemon-reload
-        systemctl enable --now ai-council.service
+        systemctl enable ai-council.service
+        systemctl restart ai-council.service
         echo "$(date '+%F %T') ai-council installed" >> /opt/sidrat-parser/autopull.log
     elif [ "$BEFORE" != "$AFTER" ]; then
         systemctl restart ai-council.service
