@@ -208,23 +208,23 @@ a{color:var(--accent)}
 
 <!-- Участники и роли -->
 <div class="sheet" id="sheetRoles"><div class="panel">
-  <h2><span>🎭 Участники и роли</span><button class="icon-btn" data-close>✕</button></h2>
-  <div class="card">
-    <h3>Быстро: роли через запятую</h3>
+  <h2><span>🎭 Роли моделей</span><button class="icon-btn" data-close>✕</button></h2>
+  <div class="small" style="margin:-4px 0 12px">Под каждой моделью напишите её роль — например «Режиссёр», «Юрист», «Зритель».</div>
+  <div id="pCards"></div>
+  <button class="btn ghost" id="btnAddP">＋ Добавить модель</button>
+  <button class="btn ghost" id="btnLineup">🔄 Расставить модели по моим ключам</button>
+  <details class="card" style="margin-top:12px">
+    <summary style="font-weight:600">Шаблоны и быстрый ввод ролей</summary>
+    <label class="f">Роли через запятую — по порядку моделям сверху вниз</label>
     <input class="f-input" id="quickRoles" placeholder="режиссёр, сценарист, постановщик, зритель">
-    <button class="btn" id="btnQuick">Создать участников</button>
-    <div class="small" style="margin-top:6px">Сколько ролей напишете (3–6), столько будет участников. Модели распределятся автоматически.</div>
-  </div>
-  <div class="card">
-    <h3>Шаблон</h3>
+    <button class="btn" id="btnQuick">Раздать роли</button>
+    <label class="f" style="margin-top:12px">Готовый шаблон</label>
     <select class="f-input" id="preset"></select>
     <div class="row" style="margin-top:8px">
       <button class="chip" id="btnSavePreset">💾 Сохранить как шаблон</button>
       <button class="chip" id="btnDelPreset" style="display:none">🗑 Удалить шаблон</button>
     </div>
-  </div>
-  <div id="pCards"></div>
-  <button class="btn ghost" id="btnAddP">＋ Добавить участника</button>
+  </details>
 </div></div>
 
 <!-- Чаты -->
@@ -330,6 +330,39 @@ const cur = () => chats.find(c => c.id === currentId) || null;
 const active = () => settings.participants.filter(p => p.on);
 const colorOf = p => COLORS[settings.participants.indexOf(p) % COLORS.length];
 const shortModel = m => (m || "").replace(/^[^/]+\//, "").replace(/:free$/, "").replace(/-instruct|-preview/g, "");
+function friendly(p){
+  const m = (p.model || "").toLowerCase();
+  if (p.provider === "anthropic") return "Claude";
+  if (p.provider === "openai") return "ChatGPT";
+  if (p.provider === "gemini") return "Gemini" + (/pro/.test(m) ? " Pro" : /lite/.test(m) ? " Lite" : /flash/.test(m) ? " Flash" : "");
+  const fam = [["gpt-oss","GPT (OpenAI)"],["openai/","GPT (OpenAI)"],["deepseek","DeepSeek"],["llama","Llama (Meta)"],["qwen","Qwen"],["gemma","Gemma (Google)"],
+    ["mistral","Mistral"],["glm","GLM"],["kimi","Kimi"],["nemotron","Nemotron (NVIDIA)"],["grok","Grok"],["claude","Claude"],["gemini","Gemini"]];
+  const f = fam.find(([k]) => m.includes(k));
+  return f ? f[1] : (shortModel(p.model) || "Бесплатная модель");
+}
+/* Расстановка: по одной модели на каждый ваш ключ (Claude, ChatGPT, Gemini) + бесплатные GPT/DeepSeek через OpenRouter */
+async function buildLineup(){
+  const k = settings.keys, line = [];
+  const pickFrom = (pid, re) => (fetchedModels[pid] || []).find(m => re.test(m));
+  if (k.anthropic) line.push({provider:"anthropic", model: pickFrom("anthropic", /sonnet/) || PROVIDERS.anthropic.models[0]});
+  if (k.openai) line.push({provider:"openai", model: pickFrom("openai", /^gpt-5(\.\d)?$/) || PROVIDERS.openai.models[0]});
+  if (k.gemini) line.push({provider:"gemini", model: pickFrom("gemini", /flash(?!.*lite)/) || "gemini-2.5-flash"});
+  if (k.openrouter){
+    if (!fetchedModels.openrouter?.length){ try { fetchedModels.openrouter = await fetchFreeOpenRouter(); LS.set("council.models2", fetchedModels); } catch {} }
+    const or = fetchedModels.openrouter || [];
+    for (const re of [/gpt-oss/, /deepseek/, /llama/, /qwen/, /gemma/, /mistral/]){
+      if (line.length >= 4) break;
+      const m = or.find(x => re.test(x) && !line.some(l => l.model === x));
+      if (m) line.push({provider:"openrouter", model:m});
+    }
+  }
+  if (k.gemini && line.length < 3) line.push({provider:"gemini", model: pickFrom("gemini", /pro/) || "gemini-2.5-pro"});
+  if (k.gemini && line.length < 3) line.push({provider:"gemini", model: pickFrom("gemini", /lite/) || "gemini-2.5-flash-lite"});
+  if (!line.length) return false;
+  const old = settings.participants;
+  settings.participants = line.map((l, i) => ({id: old[i]?.id || uid(), on:true, role: old[i]?.role || PRESETS["Универсальный"][i] || "Участник", ...l}));
+  settings.lineupV2 = true; saveSettings(); return true;
+}
 const pLabel = p => `${PROVIDERS[p.provider].title}${p.model ? " · " + shortModel(p.model) : ""}`;
 saveSettings();
 
@@ -531,7 +564,7 @@ async function runCouncil(mode, rounds){
       for (const p of ps){
         showTyping(roleName(p.role));
         const res = await ask(p, systemPrompt(p), `${transcript(c)}\n---\nТВОЙ ХОД, ${roleName(p.role)}. ${instr}`, signal, canSee(p) ? imgs : []);
-        push(c, {type:"agent", pid:p.id, name:roleName(p.role), role:p.role, color:colorOf(p), model:pLabel(p) + (res.saw ? " · 👁 видел фото" : ""), text:res.text, error:res.error});
+        push(c, {type:"agent", pid:p.id, name:roleName(p.role), role:p.role, color:colorOf(p), model:friendly(p) + (res.saw ? " · 👁 видел фото" : ""), text:res.text, error:res.error});
       }
     }
     const fin = ps.find(p => p.id === settings.finalizer) || ps[0];
@@ -784,7 +817,7 @@ function updateComposer(){
   input.placeholder = running ? "Совет обсуждает…" : editing ? "Напишите правку…" : "Опишите задачу…";
   $("#hint").textContent = running ? "Нажмите ■, чтобы остановить" :
     editing ? "Ваше сообщение станет правкой к итогу. Новая задача — через ☰." :
-    "🎭 " + (active().map(p => roleName(p.role)).join(", ") || "нет участников") + ` · раундов: ${settings.rounds} (нажмите, чтобы изменить)`;
+    "🎭 " + (active().map(p => `${friendly(p)} — ${roleName(p.role).toLowerCase()}`).join(" · ") || "нет участников") + ` · раундов: ${settings.rounds} (нажмите, чтобы изменить)`;
 }
 async function copy(t){ try{ await navigator.clipboard.writeText(t); toast("Скопировано"); }catch{ $("#editorTitle").textContent = "Выделите и скопируйте"; $("#btnSaveEdit").style.display = "none"; $("#editorNote").style.display = "none"; $("#editor").value = t; openSheet("sheetEditor"); } }
 async function share(t){ if (navigator.share){ try{ await navigator.share({text:t}); }catch{} } else copy(t); }
@@ -820,8 +853,10 @@ $("#btnCheck").onclick = async () => {
   // бесплатным участникам — модели, которые видят картинки (если таких хватает)
   const vis = fetchedModels.orVision || [], orPs = settings.participants.filter(p => p.provider === "openrouter");
   if (vis.length >= orPs.length) orPs.forEach(p => { if (!vis.includes(p.model)) p.model = ""; });
-  LS.set("council.models2", fetchedModels); autoAssignModels(); render();
-  toast("Модели подобраны участникам автоматически — можно поменять в 🎭");
+  LS.set("council.models2", fetchedModels); autoAssignModels();
+  if (!settings.lineupV2) await buildLineup();
+  render();
+  toast("Готово! Теперь нажмите 🎭 и напишите роль под каждой моделью");
 };
 
 /* ================= Участники ================= */
@@ -832,16 +867,19 @@ function renderParticipants(){
     const opts = [...new Set([...(fetchedModels[p.provider] || []), ...PROVIDERS[p.provider].models])];
     return `<div class="card pcard" data-i="${i}">
       <div class="top"><span class="dot" style="background:${colorOf(p)}"></span>
-        <b style="flex:1">${esc(roleName(p.role))}</b>
-        <label class="switch"><input type="checkbox" data-p="on" ${p.on ? "checked" : ""}><span></span></label>
-        <button class="del" data-del aria-label="Удалить">🗑</button></div>
-      <textarea class="f-input" data-p="role" placeholder="Роль: например «Адвокат — защищает мои интересы»">${esc(p.role)}</textarea>
-      <div class="row">
-        <div><label class="f">Кто отвечает</label><select class="f-input" data-p="provider">${PIDS.map(pid => `<option value="${pid}" ${pid === p.provider ? "selected" : ""}>${PROVIDERS[pid].title}${PROVIDERS[pid].free ? " (беспл.)" : ""}</option>`).join("")}</select></div>
-        <div><label class="f">Модель</label><input class="f-input" list="ml-${i}" data-p="model" value="${esc(p.model)}" placeholder="выберите"></div>
-      </div>
-      <datalist id="ml-${i}">${opts.map(o => `<option value="${esc(o)}">`).join("")}</datalist>
-      <div class="small" data-see style="margin-top:6px">${p.model ? (canSee(p) ? "👁 Видит картинки и сканы" : "📝 Картинки не видит — получит их описание") : ""}</div>
+        <b style="flex:1;font-size:18px" data-mname>${esc(friendly(p))}</b>
+        <label class="switch"><input type="checkbox" data-p="on" ${p.on ? "checked" : ""}><span></span></label></div>
+      <label class="f">Роль</label>
+      <textarea class="f-input" data-p="role" rows="2" placeholder="Например: Режиссёр — видит фильм целиком">${esc(p.role)}</textarea>
+      <details style="margin-top:8px"><summary class="small">Сменить модель · ${esc(PROVIDERS[p.provider].title)}${PROVIDERS[p.provider].free ? " (бесплатно)" : ""}</summary>
+        <div class="row">
+          <div><label class="f">Сервис</label><select class="f-input" data-p="provider">${PIDS.map(pid => `<option value="${pid}" ${pid === p.provider ? "selected" : ""}>${PROVIDERS[pid].title}${PROVIDERS[pid].free ? " (беспл.)" : ""}</option>`).join("")}</select></div>
+          <div><label class="f">Модель</label><input class="f-input" list="ml-${i}" data-p="model" value="${esc(p.model)}" placeholder="выберите"></div>
+        </div>
+        <datalist id="ml-${i}">${opts.map(o => `<option value="${esc(o)}">`).join("")}</datalist>
+        <div class="small" data-see style="margin-top:6px">${p.model ? (canSee(p) ? "👁 Видит картинки и сканы" : "📝 Картинки не видит — получит их описание") : ""}</div>
+        <button class="chip" data-del style="margin-top:8px">🗑 Убрать эту модель</button>
+      </details>
     </div>`;
   }).join("");
   $("#btnAddP").style.display = settings.participants.length >= MAX_P ? "none" : "";
@@ -862,6 +900,7 @@ $("#btnQuick").onclick = () => {
   if (roles.length < 2) return toast("Напишите хотя бы 2 роли через запятую");
   setRoles(roles); toast(`Участников: ${Math.min(roles.length, MAX_P)}`);
 };
+$("#btnLineup").onclick = async () => { if (await buildLineup()){ renderParticipants(); render(); toast("Модели расставлены по вашим ключам"); } else toast("Сначала вставьте ключи в ⚙️"); };
 $("#btnAddP").onclick = () => {
   if (settings.participants.length >= MAX_P) return;
   const prov = settings.keys.openrouter ? "openrouter" : "gemini";
@@ -872,8 +911,8 @@ $("#pCards").addEventListener("input", e => {
   const card = e.target.closest(".pcard"), f = e.target.dataset.p; if (!card || !f) return;
   const p = settings.participants[+card.dataset.i];
   if (f === "on") p.on = e.target.checked;
-  else if (f === "role"){ p.role = e.target.value; card.querySelector(".top b").textContent = roleName(p.role); }
-  else if (f === "model"){ p.model = e.target.value.trim(); card.querySelector("[data-see]").textContent = p.model ? (canSee(p) ? "👁 Видит картинки и сканы" : "📝 Картинки не видит — получит их описание") : ""; }
+  else if (f === "role"){ p.role = e.target.value; }
+  else if (f === "model"){ p.model = e.target.value.trim(); card.querySelector("[data-mname]").textContent = friendly(p); card.querySelector("[data-see]").textContent = p.model ? (canSee(p) ? "👁 Видит картинки и сканы" : "📝 Картинки не видит — получит их описание") : ""; }
   else if (f === "provider"){ p.provider = e.target.value; p.model = ""; autoAssignModels(); if (!p.model) p.model = PROVIDERS[p.provider].models[0] || ""; saveSettings(); renderParticipants(); }
   saveSettings(); updateComposer(); $("#dots").innerHTML = settings.participants.map(q => `<span class="dot ${q.on ? "" : "off"}" style="background:${colorOf(q)}"></span>`).join("");
 });
@@ -965,6 +1004,7 @@ input.addEventListener("input", autosize);
 input.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)){ e.preventDefault(); send(); } });
 function applyTheme(){ if (settings.theme) document.documentElement.dataset.theme = settings.theme; else delete document.documentElement.dataset.theme; }
 applyTheme(); render();
+if (!settings.lineupV2 && Object.values(settings.keys).some(Boolean)) buildLineup().then(ok => ok && render());
 if (!settings.keys.gemini && !settings.keys.openrouter && !settings.keys.openai && !settings.keys.anthropic) setTimeout(() => openSheet("sheetSettings"), 300);
 if (!window.Capacitor && "serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 </script>
