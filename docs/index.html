@@ -211,7 +211,7 @@ a{color:var(--accent)}
   <h2><span>🎭 Роли моделей</span><button class="icon-btn" data-close>✕</button></h2>
   <div class="small" style="margin:-4px 0 12px">Под каждой моделью напишите её роль — например «Режиссёр», «Юрист», «Зритель».</div>
   <div id="pCards"></div>
-  <button class="btn ghost" id="btnAddP">＋ Добавить модель</button>
+  <button class="btn ghost" id="btnAddP">＋ Добавить ещё модель</button>
   <button class="btn ghost" id="btnLineup">🔄 Расставить модели по моим ключам</button>
   <details class="card" style="margin-top:12px">
     <summary style="font-weight:600">Шаблоны и быстрый ввод ролей</summary>
@@ -330,6 +330,17 @@ const cur = () => chats.find(c => c.id === currentId) || null;
 const active = () => settings.participants.filter(p => p.on);
 const colorOf = p => COLORS[settings.participants.indexOf(p) % COLORS.length];
 const shortModel = m => (m || "").replace(/^[^/]+\//, "").replace(/:free$/, "").replace(/-instruct|-preview/g, "");
+/* Список моделей для выпадающего меню: всё, что доступно по вашим ключам */
+function modelOptions(){
+  const k = settings.keys, out = [];
+  const add = (group, pid, models, max) => [...new Set(models)].slice(0, max).forEach(m => out.push({group, value: pid + "|" + m, ok: !!k[pid], label: friendly({provider:pid, model:m}) + " · " + shortModel(m)}));
+  add("Claude (Anthropic)", "anthropic", [...(fetchedModels.anthropic || []).filter(m => /sonnet|opus|haiku/.test(m)), ...PROVIDERS.anthropic.models], 6);
+  add("ChatGPT (OpenAI)", "openai", [...(fetchedModels.openai || []).filter(m => /^gpt-[45]/.test(m) && !/\d{4}-\d\d-\d\d/.test(m)), ...PROVIDERS.openai.models], 6);
+  add("Gemini (Google) — бесплатно", "gemini", [...(fetchedModels.gemini || []), ...PROVIDERS.gemini.models], 6);
+  const or = fetchedModels.openrouter?.length ? fetchedModels.openrouter : ["openai/gpt-oss-120b:free", "deepseek/deepseek-chat-v3-0324:free", "meta-llama/llama-3.3-70b-instruct:free", "qwen/qwen3-235b-a22b:free"];
+  add("Бесплатно через OpenRouter", "openrouter", or, 30);
+  return out;
+}
 function friendly(p){
   const m = (p.model || "").toLowerCase();
   if (p.provider === "anthropic") return "Claude";
@@ -863,23 +874,22 @@ $("#btnCheck").onclick = async () => {
 function renderParticipants(){
   $("#preset").innerHTML = `<option value="">— выбрать —</option>` + Object.keys(allPresets()).map(p => `<option>${esc(p)}</option>`).join("");
   $("#btnDelPreset").style.display = "none";
+  const opts = modelOptions();
   $("#pCards").innerHTML = settings.participants.map((p, i) => {
-    const opts = [...new Set([...(fetchedModels[p.provider] || []), ...PROVIDERS[p.provider].models])];
+    const val = p.provider + "|" + p.model;
+    const list = opts.some(o => o.value === val) ? opts : [{value:val, label:friendly(p) + " · " + shortModel(p.model), ok:true, group:"Текущая"}, ...opts];
+    const groups = [...new Set(list.map(o => o.group))];
     return `<div class="card pcard" data-i="${i}">
       <div class="top"><span class="dot" style="background:${colorOf(p)}"></span>
-        <b style="flex:1;font-size:18px" data-mname>${esc(friendly(p))}</b>
-        <label class="switch"><input type="checkbox" data-p="on" ${p.on ? "checked" : ""}><span></span></label></div>
+        <b style="flex:1;font-size:17px">Модель ${i + 1}</b>
+        <label class="switch"><input type="checkbox" data-p="on" ${p.on ? "checked" : ""}><span></span></label>
+        <button class="del" data-del aria-label="Убрать">🗑</button></div>
+      <label class="f">Модель</label>
+      <select class="f-input" data-p="pick" style="font-weight:600">${groups.map(g => `<optgroup label="${esc(g)}">${list.filter(o => o.group === g).map(o =>
+        `<option value="${esc(o.value)}" ${o.value === val ? "selected" : ""} ${o.ok ? "" : "disabled"}>${esc(o.label)}${o.ok ? "" : " — нужен ключ"}</option>`).join("")}</optgroup>`).join("")}</select>
       <label class="f">Роль</label>
       <textarea class="f-input" data-p="role" rows="2" placeholder="Например: Режиссёр — видит фильм целиком">${esc(p.role)}</textarea>
-      <details style="margin-top:8px"><summary class="small">Сменить модель · ${esc(PROVIDERS[p.provider].title)}${PROVIDERS[p.provider].free ? " (бесплатно)" : ""}</summary>
-        <div class="row">
-          <div><label class="f">Сервис</label><select class="f-input" data-p="provider">${PIDS.map(pid => `<option value="${pid}" ${pid === p.provider ? "selected" : ""}>${PROVIDERS[pid].title}${PROVIDERS[pid].free ? " (беспл.)" : ""}</option>`).join("")}</select></div>
-          <div><label class="f">Модель</label><input class="f-input" list="ml-${i}" data-p="model" value="${esc(p.model)}" placeholder="выберите"></div>
-        </div>
-        <datalist id="ml-${i}">${opts.map(o => `<option value="${esc(o)}">`).join("")}</datalist>
-        <div class="small" data-see style="margin-top:6px">${p.model ? (canSee(p) ? "👁 Видит картинки и сканы" : "📝 Картинки не видит — получит их описание") : ""}</div>
-        <button class="chip" data-del style="margin-top:8px">🗑 Убрать эту модель</button>
-      </details>
+      <div class="small" data-see style="margin-top:4px">${p.model && !canSee(p) ? "📝 Картинки не видит — получит их описание" : ""}</div>
     </div>`;
   }).join("");
   $("#btnAddP").style.display = settings.participants.length >= MAX_P ? "none" : "";
@@ -911,6 +921,8 @@ $("#pCards").addEventListener("input", e => {
   const card = e.target.closest(".pcard"), f = e.target.dataset.p; if (!card || !f) return;
   const p = settings.participants[+card.dataset.i];
   if (f === "on") p.on = e.target.checked;
+  else if (f === "pick"){ const [prov, ...rest] = e.target.value.split("|"); p.provider = prov; p.model = rest.join("|");
+    card.querySelector("[data-see]").textContent = canSee(p) ? "" : "📝 Картинки не видит — получит их описание"; }
   else if (f === "role"){ p.role = e.target.value; }
   else if (f === "model"){ p.model = e.target.value.trim(); card.querySelector("[data-mname]").textContent = friendly(p); card.querySelector("[data-see]").textContent = p.model ? (canSee(p) ? "👁 Видит картинки и сканы" : "📝 Картинки не видит — получит их описание") : ""; }
   else if (f === "provider"){ p.provider = e.target.value; p.model = ""; autoAssignModels(); if (!p.model) p.model = PROVIDERS[p.provider].models[0] || ""; saveSettings(); renderParticipants(); }
