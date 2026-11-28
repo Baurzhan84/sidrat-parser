@@ -123,6 +123,13 @@ textarea.f-input{resize:vertical;min-height:64px}
 .editor{width:100%;min-height:50vh;border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--panel);font-size:15px}
 .attach{width:44px;height:44px;border-radius:50%;font-size:22px;flex:none;background:var(--bg);border:1px solid var(--line)}
 .attach:disabled{opacity:.4}
+footer{position:relative}
+.attach-menu{position:absolute;left:12px;bottom:calc(100% - 4px);background:var(--panel);border:1px solid var(--line);border-radius:14px;
+  box-shadow:0 6px 24px rgba(0,0,0,.18);overflow:hidden;z-index:5;min-width:240px}
+.attach-menu button{display:block;width:100%;text-align:left;padding:13px 16px;font-size:16px}
+.attach-menu button+button{border-top:1px solid var(--line)}
+.attach-menu button:active{background:var(--line)}
+.attach-menu small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
 .files{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 6px}
 .file{display:flex;align-items:center;gap:6px;max-width:100%;padding:4px 6px 4px 8px;border-radius:10px;background:var(--bg);border:1px solid var(--line);font-size:13px}
 .file img{width:28px;height:28px;object-fit:cover;border-radius:6px}
@@ -153,9 +160,14 @@ a{color:var(--accent)}
   <footer>
     <div class="hint" id="hint"></div>
     <div class="files" id="pending"></div>
+    <div class="attach-menu" id="attachMenu" hidden>
+      <button id="pickFile">📄 Файл или документ<small>PDF, Word, Excel, TXT, CSV, код…</small></button>
+      <button id="pickPhoto">🖼 Фото из галереи</button>
+    </div>
     <div class="composer">
       <button class="attach" id="btnAttach" aria-label="Прикрепить файл">📎</button>
-      <input type="file" id="fileInput" multiple hidden accept="image/*,.pdf,.doc,.docx,.xlsx,.xls,.csv,.txt,.md,.json,.xml,.html,.htm,.rtf,.log,.py,.js,.ts,.java,.c,.cpp,.cs,.go,.php,.rb,.sql,.yaml,.yml,text/*,application/pdf">
+      <input type="file" id="fileInput" multiple hidden>
+      <input type="file" id="photoInput" multiple hidden accept="image/*">
       <textarea id="input" rows="1" placeholder="Опишите задачу…"></textarea>
       <button class="send" id="send" aria-label="Отправить">➤</button>
     </div>
@@ -941,8 +953,12 @@ $("#btnRoles").onclick = () => openSheet("sheetRoles");
 $("#btnChats").onclick = () => openSheet("sheetChats");
 $("#hint").onclick = () => { if (!running && !(cur() && !cur().closed)) openSheet("sheetRoles"); };
 $("#send").onclick = () => running ? running.abort() : send();
-$("#btnAttach").onclick = () => { if (!running) $("#fileInput").click(); };
-$("#fileInput").onchange = e => { const fl = [...e.target.files]; e.target.value = ""; addFiles(fl); };
+const menu = $("#attachMenu");
+$("#btnAttach").onclick = e => { e.stopPropagation(); if (!running) menu.hidden = !menu.hidden; };
+document.addEventListener("click", e => { if (!menu.hidden && !menu.contains(e.target)) menu.hidden = true; });
+$("#pickFile").onclick = () => { menu.hidden = true; $("#fileInput").click(); };
+$("#pickPhoto").onclick = () => { menu.hidden = true; $("#photoInput").click(); };
+for (const id of ["#fileInput", "#photoInput"]) $(id).onchange = e => { const fl = [...e.target.files]; e.target.value = ""; addFiles(fl); };
 const input = $("#input");
 function autosize(){ input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, window.innerHeight * .4) + "px"; }
 input.addEventListener("input", autosize);
