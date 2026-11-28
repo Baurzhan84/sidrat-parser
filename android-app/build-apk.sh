@@ -9,8 +9,8 @@ rm -rf www && cp -r ../docs www && rm -f www/sw.js www/*.apk
 npx cap sync android
 npx capacitor-assets generate --android
 echo "sdk.dir=$ANDROID_HOME" > android/local.properties
-# номер версии = дата и время сборки, поэтому новая версия всегда ставится поверх старой
-VC=$(date -u +%y%m%d%H)
+# номер версии растёт с каждой сборкой, поэтому новая версия всегда ставится поверх старой
+VC=$(( 27000000 + ($(date -u +%s) - 1795824000) / 60 ))  # минуты с 28.11.2026, всегда больше прежних номеров
 sed -i -E "s/versionCode [0-9]+/versionCode $VC/; s/versionName \"[^\"]*\"/versionName \"1.$VC\"/" android/app/build.gradle
 (cd android && ./gradlew assembleRelease --no-daemon -q)
 BT="$ANDROID_HOME/build-tools/35.0.0"

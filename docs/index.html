@@ -331,15 +331,35 @@ async function httpJson(url, opts){
   }
   return j;
 }
-async function callModel(p, system, prompt, signal){
+/* Картинки храним в IndexedDB (localStorage для них слишком мал) */
+const IDB = (() => {
+  let dbp;
+  const db = () => dbp ||= new Promise((res, rej) => { const r = indexedDB.open("council", 1); r.onupgradeneeded = () => r.result.createObjectStore("img"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  const tx = async (mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction("img", mode); const r = fn(t.objectStore("img")); t.oncomplete = () => res(r?.result); t.onerror = () => rej(t.error); }); };
+  return { put:(k, v) => tx("readwrite", s => s.put(v, k)).catch(console.warn), get:k => tx("readonly", s => s.get(k)).catch(() => null), del:k => tx("readwrite", s => s.delete(k)).catch(() => {}) };
+})();
+/* Видит ли модель участника картинки */
+function canSee(p){
+  if (p.provider === "gemini" || p.provider === "anthropic") return true;
+  if (p.provider === "openai") return !/gpt-3\.5|^o1-mini|^o3-mini/.test(p.model);
+  return (fetchedModels.orVision || []).includes(p.model);
+}
+async function chatImages(c){
+  const ids = c.messages.flatMap(m => (m.files || []).flatMap(f => f.imgIds || [])).slice(-8);
+  const out = [];
+  for (const id of ids){ const url = await IDB.get(id); if (url) out.push({url, mime:url.slice(5, url.indexOf(";")), b64:url.slice(url.indexOf(",") + 1)}); }
+  return out;
+}
+async function callModel(p, system, prompt, signal, images = []){
   const key = settings.keys[p.provider];
   if (!key) throw new Error(`Нет ключа ${PROVIDERS[p.provider].title}. Откройте ⚙️ Настройки.`);
   if (!p.model) throw new Error("Не выбрана модель. Откройте 🎭 и выберите модель.");
-  const chat = [{role:"system", content:system}, {role:"user", content:prompt}];
+  const userContent = images.length ? [{type:"text", text:prompt}, ...images.map(i => ({type:"image_url", image_url:{url:i.url}}))] : prompt;
+  const chat = [{role:"system", content:system}, {role:"user", content:userContent}];
   if (p.provider === "gemini"){
     const j = await httpJson(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(p.model)}:generateContent`, {
       method:"POST", signal, headers:{"x-goog-api-key":key, "content-type":"application/json"},
-      body: JSON.stringify({systemInstruction:{parts:[{text:system}]}, contents:[{role:"user", parts:[{text:prompt}]}]})});
+      body: JSON.stringify({systemInstruction:{parts:[{text:system}]}, contents:[{role:"user", parts:[...images.map(i => ({inlineData:{mimeType:i.mime, data:i.b64}})), {text:prompt}]}]})});
     const c = j.candidates?.[0];
     const t = (c?.content?.parts || []).filter(x => !x.thought).map(x => x.text || "").join("");
     if (!t && c?.finishReason) throw new Error("Gemini не ответил: " + c.finishReason);
@@ -362,7 +382,8 @@ async function callModel(p, system, prompt, signal){
     const j = await httpJson("https://api.anthropic.com/v1/messages", {method:"POST", signal, headers:{
         "x-api-key":key, "anthropic-version":"2023-06-01", "content-type":"application/json",
         "anthropic-dangerous-direct-browser-access":"true"},
-      body: JSON.stringify({model:p.model, max_tokens:8000, system, messages:[{role:"user", content:prompt}]})});
+      body: JSON.stringify({model:p.model, max_tokens:8000, system, messages:[{role:"user", content: images.length
+        ? [...images.map(i => ({type:"image", source:{type:"base64", media_type:i.mime, data:i.b64}})), {type:"text", text:prompt}] : prompt}]})});
     return (j.content || []).filter(b => b.type === "text").map(b => b.text).join("");
   }
 }
@@ -375,13 +396,15 @@ function explain(e, p){
   if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return "Нет связи с сервером. Проверьте интернет.";
   return m;
 }
-async function ask(p, system, prompt, signal){
+async function ask(p, system, prompt, signal, images = []){
   let last;
   for (let i = 0; i < 3; i++){
-    try { const t = (await callModel(p, system, prompt, signal) || "").trim(); return {text: t || "(пустой ответ)"}; }
+    try { const t = (await callModel(p, system, prompt, signal, images) || "").trim(); return {text: t || "(пустой ответ)", saw: images.length > 0}; }
     catch(e){
       if (e.name === "AbortError") throw e;
       last = e;
+      // модель не принимает картинки — повторяем без них (описание картинок и так есть в тексте)
+      if (images.length && e.status >= 400 && e.status < 500 && e.status !== 429 && /image|vision|multimodal|modalit|support/i.test(e.message)){ images = []; i--; continue; }
       const retry = e.status === 429 || e.status >= 500 || /overload|Failed to fetch|NetworkError/i.test(e.message);
       if (!retry || i === 2) break;
       await sleep(e.status === 429 ? 12000 * (i + 1) : 3000 * (i + 1), signal);
@@ -404,9 +427,12 @@ async function listModels(pid){
 }
 async function fetchFreeOpenRouter(){
     const j = await httpJson("https://openrouter.ai/api/v1/models");
-    const free = j.data.filter(m => m.id.endsWith(":free") && !/vision|embed|tts|whisper|image/i.test(m.id));
-    const score = id => { const order = ["deepseek","llama","qwen","mistral","gemma","glm","kimi","gpt-oss","nemotron"]; const i = order.findIndex(o => id.includes(o)); return i < 0 ? 99 : i; };
-    free.sort((a, b) => score(a.id) - score(b.id) || (b.context_length || 0) - (a.context_length || 0));
+    const free = j.data.filter(m => m.id.endsWith(":free") && !/embed|tts|whisper|image-gen|guard/i.test(m.id));
+    const sees = m => (m.architecture?.input_modalities || []).includes("image") || /image/.test((m.architecture?.modality || "").split("->")[0]);
+    const score = id => { const order = ["llama-4","gemma-3","qwen2.5-vl","qwen3","mistral-small","deepseek","llama","qwen","mistral","gemma","glm","kimi","gpt-oss","nemotron"]; const i = order.findIndex(o => id.includes(o)); return i < 0 ? 99 : i; };
+    // сначала модели, которые видят картинки — чтобы все участники могли смотреть фото
+    free.sort((a, b) => (sees(b) - sees(a)) || score(a.id) - score(b.id) || (b.context_length || 0) - (a.context_length || 0));
+    fetchedModels.orVision = free.filter(sees).map(m => m.id);
     return free.map(m => m.id);
 }
 async function listPaidOrGemini(pid, key){
@@ -482,6 +508,7 @@ async function runCouncil(mode, rounds){
   if (noKey.length){ alert("Нет ключа: " + noKey.join(", ") + ". Откройте ⚙️ Настройки."); openSheet("sheetSettings"); return; }
 
   running = new AbortController(); const signal = running.signal; updateComposer();
+  const imgs = await chatImages(c);
   try{
     for (let r = 1; r <= rounds; r++){
       let instr;
@@ -491,14 +518,14 @@ async function runCouncil(mode, rounds){
       push(c, {type:"round", text:`Раунд ${r} из ${rounds}`});
       for (const p of ps){
         showTyping(roleName(p.role));
-        const res = await ask(p, systemPrompt(p), `${transcript(c)}\n---\nТВОЙ ХОД, ${roleName(p.role)}. ${instr}`, signal);
-        push(c, {type:"agent", pid:p.id, name:roleName(p.role), role:p.role, color:colorOf(p), model:pLabel(p), text:res.text, error:res.error});
+        const res = await ask(p, systemPrompt(p), `${transcript(c)}\n---\nТВОЙ ХОД, ${roleName(p.role)}. ${instr}`, signal, canSee(p) ? imgs : []);
+        push(c, {type:"agent", pid:p.id, name:roleName(p.role), role:p.role, color:colorOf(p), model:pLabel(p) + (res.saw ? " · 👁 видел фото" : ""), text:res.text, error:res.error});
       }
     }
     const fin = ps.find(p => p.id === settings.finalizer) || ps[0];
     showTyping(roleName(fin.role), true);
     const fsys = systemPrompt(fin).replace(/Реплика — до \d+ слов[^.]*\./, "");
-    const res = await ask(fin, fsys, `${transcript(c)}\n---\nФИНАЛ. Собери ИТОГОВЫЙ результат для пользователя на основе всего обсуждения. Учти обоснованные замечания всех участников и ВСЕ правки пользователя. Выдай только готовый результат, без пересказа дискуссии и без ограничения длины. В конце добавь блок «Разногласия:» только если остались спорные моменты (1–3 пункта).`, signal);
+    const res = await ask(fin, fsys, `${transcript(c)}\n---\nФИНАЛ. Собери ИТОГОВЫЙ результат для пользователя на основе всего обсуждения. Учти обоснованные замечания всех участников и ВСЕ правки пользователя. Выдай только готовый результат, без пересказа дискуссии и без ограничения длины. В конце добавь блок «Разногласия:» только если остались спорные моменты (1–3 пункта).`, signal, canSee(fin) ? imgs : []);
     push(c, res.error ? {type:"agent", name:roleName(fin.role), color:colorOf(fin), role:"итог", model:pLabel(fin), text:res.text, error:true}
                       : {type:"final", name:roleName(fin.role), model:pLabel(fin), text:res.text});
   } catch(e){
@@ -512,7 +539,7 @@ function send(){
   const input = $("#input");
   if (running) return;
   if (pending.some(f => f.busy)) return toast("Подождите, файлы ещё читаются…");
-  const files = pending.filter(f => !f.error).map(({name, kind, text, thumb}) => ({name, kind, text, thumb}));
+  const files = pending.filter(f => !f.error).map(({name, kind, text, thumb, imgIds}) => ({name, kind, text, thumb, imgIds}));
   let text = input.value.trim();
   if (!text && !files.length) return;
   if (!text) text = "Посмотрите приложенные файлы.";
@@ -573,6 +600,13 @@ async function describeImages(dataUrls, task){
   return (j.content || []).filter(b => b.type === "text").map(b => b.text).join("");
 }
 
+async function describeSafe(urls){
+  try { return await describeImages(urls, $("#input").value); }
+  catch(e){
+    if (active().some(canSee)) return "(описание не сделано: " + e.message + ")";
+    throw e;
+  }
+}
 async function readPdf(file){
   await loadScript("vendor/pdf.min.js");
   pdfjsLib.GlobalWorkerOptions.workerSrc = "vendor/pdf.worker.min.js";
@@ -592,8 +626,10 @@ async function readPdf(file){
     await page.render({canvasContext: cv.getContext("2d"), viewport: vp}).promise;
     imgs.push(cv.toDataURL("image/jpeg", 0.8));
   }
-  const d = await describeImages(imgs, $("#input").value);
-  return {text: `(скан PDF, распознано ${imgs.length} из ${pdf.numPages} стр.)\n` + d, thumb: await thumbOf(imgs[0])};
+  const imgIds = [];
+  for (const u of imgs){ const id = uid(); await IDB.put(id, u); imgIds.push(id); }
+  const d = await describeSafe(imgs);
+  return {text: `(скан PDF, ${imgs.length} из ${pdf.numPages} стр. переданы как картинки)\n` + d, thumb: await thumbOf(imgs[0]), imgIds};
 }
 
 async function processFile(file){
@@ -602,8 +638,9 @@ async function processFile(file){
   if (type.startsWith("image/") || ["jpg","jpeg","png","webp","gif","heic","heif","bmp"].includes(ext)){
     const raw = await readAs(file, "readAsDataURL");
     let jpg; try { jpg = await imageToJpeg(raw); } catch { throw new Error("Не удалось открыть картинку (попробуйте JPG/PNG)"); }
-    const d = await describeImages([jpg], $("#input").value);
-    return {kind:"image", text:"(изображение; описание сделано ИИ со зрением)\n" + d, thumb: await thumbOf(jpg)};
+    const id = uid(); await IDB.put(id, jpg);
+    const d = await describeSafe([jpg]);
+    return {kind:"image", text:"(изображение — участники, которые умеют видеть, получают сам снимок; ниже описание для остальных)\n" + d, thumb: await thumbOf(jpg), imgIds:[id]};
   }
   if (ext === "pdf" || type === "application/pdf") return {kind:"pdf", ...(await readPdf(file))};
   if (ext === "docx"){
@@ -768,6 +805,9 @@ $("#btnCheck").onclick = async () => {
       st.className = "status bad"; st.textContent = "❌ " + e.message;
     }
   }
+  // бесплатным участникам — модели, которые видят картинки (если таких хватает)
+  const vis = fetchedModels.orVision || [], orPs = settings.participants.filter(p => p.provider === "openrouter");
+  if (vis.length >= orPs.length) orPs.forEach(p => { if (!vis.includes(p.model)) p.model = ""; });
   LS.set("council.models2", fetchedModels); autoAssignModels(); render();
   toast("Модели подобраны участникам автоматически — можно поменять в 🎭");
 };
@@ -789,6 +829,7 @@ function renderParticipants(){
         <div><label class="f">Модель</label><input class="f-input" list="ml-${i}" data-p="model" value="${esc(p.model)}" placeholder="выберите"></div>
       </div>
       <datalist id="ml-${i}">${opts.map(o => `<option value="${esc(o)}">`).join("")}</datalist>
+      <div class="small" data-see style="margin-top:6px">${p.model ? (canSee(p) ? "👁 Видит картинки и сканы" : "📝 Картинки не видит — получит их описание") : ""}</div>
     </div>`;
   }).join("");
   $("#btnAddP").style.display = settings.participants.length >= MAX_P ? "none" : "";
@@ -820,7 +861,7 @@ $("#pCards").addEventListener("input", e => {
   const p = settings.participants[+card.dataset.i];
   if (f === "on") p.on = e.target.checked;
   else if (f === "role"){ p.role = e.target.value; card.querySelector(".top b").textContent = roleName(p.role); }
-  else if (f === "model") p.model = e.target.value.trim();
+  else if (f === "model"){ p.model = e.target.value.trim(); card.querySelector("[data-see]").textContent = p.model ? (canSee(p) ? "👁 Видит картинки и сканы" : "📝 Картинки не видит — получит их описание") : ""; }
   else if (f === "provider"){ p.provider = e.target.value; p.model = ""; autoAssignModels(); if (!p.model) p.model = PROVIDERS[p.provider].models[0] || ""; saveSettings(); renderParticipants(); }
   saveSettings(); updateComposer(); $("#dots").innerHTML = settings.participants.map(q => `<span class="dot ${q.on ? "" : "off"}" style="background:${colorOf(q)}"></span>`).join("");
 });
@@ -872,6 +913,7 @@ function renderChats(){
     d.querySelector("button").onclick = () => {
       if (running && c.id === currentId) return toast("Дождитесь окончания");
       if (!confirm("Удалить чат «" + c.title + "»?")) return;
+      c.messages.forEach(m => (m.files || []).forEach(f => (f.imgIds || []).forEach(IDB.del)));
       chats = chats.filter(x => x !== c); if (currentId === c.id) currentId = null; saveChats(); renderChats(); render();
     };
     list.appendChild(d);
