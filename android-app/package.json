@@ -1,0 +1,17 @@
+{
+  "name": "sovet-ii",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Совет ИИ — Android-обёртка над веб-приложением из ../docs",
+  "scripts": {
+    "sync": "rm -rf www && cp -r ../docs www && rm -f www/sw.js && npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "7.4.2",
+    "@capacitor/core": "7.4.2"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "3.0.5",
+    "@capacitor/cli": "7.4.2"
+  }
+}
