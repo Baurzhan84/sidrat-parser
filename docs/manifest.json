@@ -1,7 +1,7 @@
 {
   "name": "Совет ИИ",
   "short_name": "Совет ИИ",
-  "description": "Claude, ChatGPT и Gemini обсуждают задачу и выдают итоговый вариант",
+  "description": "Несколько ИИ с разными ролями обсуждают задачу и выдают итоговый вариант",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
