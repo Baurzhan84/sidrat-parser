@@ -121,6 +121,16 @@ textarea.f-input{resize:vertical;min-height:64px}
 .chat-item .t small{color:var(--muted)}
 .small{font-size:13px;color:var(--muted)}
 .editor{width:100%;min-height:50vh;border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--panel);font-size:15px}
+.attach{width:44px;height:44px;border-radius:50%;font-size:22px;flex:none;background:var(--bg);border:1px solid var(--line)}
+.attach:disabled{opacity:.4}
+.files{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 6px}
+.file{display:flex;align-items:center;gap:6px;max-width:100%;padding:4px 6px 4px 8px;border-radius:10px;background:var(--bg);border:1px solid var(--line);font-size:13px}
+.file img{width:28px;height:28px;object-fit:cover;border-radius:6px}
+.file .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px}
+.file button{width:24px;height:24px;border-radius:50%;font-size:14px;color:var(--muted)}
+.file.busy{opacity:.7}
+.msg .files{margin:6px 0 0}
+.file details{font-size:12px}
 .badge{font-size:11px;font-weight:600;padding:2px 7px;border-radius:999px;background:var(--line);color:var(--muted)}
 .badge.free{background:rgba(16,163,127,.15);color:var(--gpt)}
 .pcard .top{display:flex;gap:8px;align-items:center;margin-bottom:6px}
@@ -142,7 +152,10 @@ a{color:var(--accent)}
   <main id="feed"></main>
   <footer>
     <div class="hint" id="hint"></div>
+    <div class="files" id="pending"></div>
     <div class="composer">
+      <button class="attach" id="btnAttach" aria-label="Прикрепить файл">📎</button>
+      <input type="file" id="fileInput" multiple hidden accept="image/*,.pdf,.doc,.docx,.xlsx,.xls,.csv,.txt,.md,.json,.xml,.html,.htm,.rtf,.log,.py,.js,.ts,.java,.c,.cpp,.cs,.go,.php,.rb,.sql,.yaml,.yml,text/*,application/pdf">
       <textarea id="input" rows="1" placeholder="Опишите задачу…"></textarea>
       <button class="send" id="send" aria-label="Отправить">➤</button>
     </div>
@@ -211,10 +224,10 @@ a{color:var(--accent)}
 
 <!-- Редактор итога -->
 <div class="sheet" id="sheetEditor"><div class="panel">
-  <h2><span>Править итог вручную</span><button class="icon-btn" data-close>✕</button></h2>
+  <h2><span id="editorTitle">Править итог вручную</span><button class="icon-btn" data-close>✕</button></h2>
   <textarea class="editor" id="editor"></textarea>
   <button class="btn" id="btnSaveEdit">Сохранить мою версию</button>
-  <div class="small" style="margin-top:6px">Ваша версия станет текущим итогом. Если потом напишете правку, совет будет работать уже с ней.</div>
+  <div class="small" id="editorNote" style="margin-top:6px">Ваша версия станет текущим итогом. Если потом напишете правку, совет будет работать уже с ней.</div>
 </div></div>
 
 <script>
@@ -267,7 +280,7 @@ const PRESETS = {
 /* ================= Хранилище ================= */
 const LS = {
   get(k, d){ try{ const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; }catch{ return d; } },
-  set(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){ console.warn(e); } },
+  set(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){ console.warn(e); if (typeof toast === "function") toast("Память приложения заполнена — удалите старые чаты (☰)"); } },
 };
 const uid = () => "p" + Math.random().toString(36).slice(2, 9);
 const roleName = r => { const n = (r || "").split(/[:—–(.,]/)[0].trim(); return n ? n.charAt(0).toUpperCase() + n.slice(1) : "Участник"; };
@@ -381,15 +394,22 @@ const sleep = (ms, signal) => new Promise((res, rej) => { const t = setTimeout(r
 async function listModels(pid){
   const key = settings.keys[pid];
   if (pid === "openrouter"){
+    const free = await fetchFreeOpenRouter();
+    if (!key) throw Object.assign(new Error("Ключ не указан (список бесплатных моделей загружен)"), {models: free});
+    await httpJson("https://openrouter.ai/api/v1/key", {headers:{"Authorization":"Bearer " + key}});
+    return free;
+  }
+  if (!key) throw new Error("Ключ не указан");
+  return listPaidOrGemini(pid, key);
+}
+async function fetchFreeOpenRouter(){
     const j = await httpJson("https://openrouter.ai/api/v1/models");
     const free = j.data.filter(m => m.id.endsWith(":free") && !/vision|embed|tts|whisper|image/i.test(m.id));
     const score = id => { const order = ["deepseek","llama","qwen","mistral","gemma","glm","kimi","gpt-oss","nemotron"]; const i = order.findIndex(o => id.includes(o)); return i < 0 ? 99 : i; };
     free.sort((a, b) => score(a.id) - score(b.id) || (b.context_length || 0) - (a.context_length || 0));
-    if (key) await httpJson("https://openrouter.ai/api/v1/key", {headers:{"Authorization":"Bearer " + key}});
-    else throw Object.assign(new Error("Ключ не указан (бесплатные модели загружены)"), {models: free.map(m => m.id)});
     return free.map(m => m.id);
-  }
-  if (!key) throw new Error("Ключ не указан");
+}
+async function listPaidOrGemini(pid, key){
   if (pid === "gemini"){
     const j = await httpJson("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", {headers:{"x-goog-api-key":key}});
     return j.models.filter(m => (m.supportedGenerationMethods || []).includes("generateContent"))
@@ -420,7 +440,7 @@ function autoAssignModels(){
 }
 async function ensureFreeModels(){
   if (settings.participants.some(p => p.on && p.provider === "openrouter" && !p.model)){
-    try { fetchedModels.openrouter = await listModels("openrouter"); } catch(e){ if (e.models) fetchedModels.openrouter = e.models; }
+    try { fetchedModels.openrouter = await fetchFreeOpenRouter(); } catch(e){ console.warn(e); }
     LS.set("council.models2", fetchedModels); autoAssignModels();
   }
 }
@@ -446,8 +466,8 @@ ${settings.common ? "\nОБЩИЕ УКАЗАНИЯ ПОЛЬЗОВАТЕЛЯ: " +
 }
 function transcript(c){
   return c.messages.map(m => {
-    if (m.type === "task") return `ЗАДАЧА ПОЛЬЗОВАТЕЛЯ:\n${m.text}\n`;
-    if (m.type === "edit") return `>>> ПРАВКА ОТ ПОЛЬЗОВАТЕЛЯ (обязательна к учёту):\n${m.text}\n`;
+    if (m.type === "task") return `ЗАДАЧА ПОЛЬЗОВАТЕЛЯ:\n${m.text}\n${filesText(m.files)}`;
+    if (m.type === "edit") return `>>> ПРАВКА ОТ ПОЛЬЗОВАТЕЛЯ (обязательна к учёту):\n${m.text}\n${filesText(m.files)}`;
     if (m.type === "final") return `=== ${m.manual ? "ИТОГ, ОТРЕДАКТИРОВАННЫЙ ПОЛЬЗОВАТЕЛЕМ (бери за основу)" : "ПРЕДЫДУЩИЙ ИТОГ"} ===\n${m.text}\n`;
     if (m.type === "agent" && !m.error) return `[${m.name}]:\n${m.text}\n`;
     return "";
@@ -489,16 +509,151 @@ async function runCouncil(mode, rounds){
 function push(c, m){ m.ts = Date.now(); c.messages.push(m); c.updated = m.ts; saveChats(); render(); }
 
 function send(){
-  const input = $("#input"), text = input.value.trim();
-  if (!text || running) return;
-  input.value = ""; autosize();
+  const input = $("#input");
+  if (running) return;
+  if (pending.some(f => f.busy)) return toast("Подождите, файлы ещё читаются…");
+  const files = pending.filter(f => !f.error).map(({name, kind, text, thumb}) => ({name, kind, text, thumb}));
+  let text = input.value.trim();
+  if (!text && !files.length) return;
+  if (!text) text = "Посмотрите приложенные файлы.";
+  input.value = ""; autosize(); pending = []; renderPending();
   let c = cur();
   if (!c || c.closed){
-    c = {id:"c" + Date.now(), title:text.slice(0, 60), messages:[], updated:Date.now()};
+    c = {id:"c" + Date.now(), title:(text === "Посмотрите приложенные файлы." ? "📎 " + files[0].name : text).slice(0, 60), messages:[], updated:Date.now()};
     chats.unshift(c); currentId = c.id;
-    push(c, {type:"task", text}); runCouncil("new", +settings.rounds);
-  } else { push(c, {type:"edit", text}); runCouncil("edit", 1); }
+    push(c, {type:"task", text, files}); runCouncil("new", +settings.rounds);
+  } else { push(c, {type:"edit", text, files}); runCouncil("edit", 1); }
 }
+
+/* ================= Файлы ================= */
+const MAX_FILE_CHARS = 40000;     // на один файл
+const MAX_TOTAL_CHARS = 80000;    // на одно сообщение
+let pending = [];
+function filesText(files){
+  if (!files?.length) return "";
+  return "\nПРИЛОЖЕННЫЕ ФАЙЛЫ:\n" + files.map(f => `--- Файл «${f.name}» ---\n${f.text}\n--- конец файла ---`).join("\n") + "\n";
+}
+const loaded = {};
+function loadScript(src){
+  return loaded[src] ||= new Promise((res, rej) => { const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = () => { delete loaded[src]; rej(new Error("Не удалось загрузить " + src)); }; document.head.appendChild(s); });
+}
+const readAs = (file, how) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r[how](file); });
+async function imageToJpeg(src, max = 1600){
+  const img = new Image(); img.src = src; await img.decode();
+  const k = Math.min(1, max / Math.max(img.width, img.height));
+  const cv = document.createElement("canvas"); cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+  cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+  return cv.toDataURL("image/jpeg", 0.85);
+}
+async function thumbOf(dataUrl){ return imageToJpeg(dataUrl, 96); }
+
+/* Описание картинок — моделью со зрением (Gemini бесплатно, либо ChatGPT/Claude) */
+async function describeImages(dataUrls, task){
+  const prov = ["gemini", "openai", "anthropic"].find(pid => settings.keys[pid]);
+  if (!prov) throw new Error("Чтобы ИИ увидели картинку, нужен ключ Gemini (бесплатный) — ⚙️ Настройки.");
+  const prompt = `Пользователь приложил изображение(я) к задаче${task ? ": «" + task.slice(0, 300) + "»" : ""}. Опиши подробно всё, что на нём видно и важно для задачи. Если есть текст, таблицы, цифры — перепиши их дословно. Пиши на русском.`;
+  const parts = dataUrls.map(u => ({mime: u.slice(5, u.indexOf(";")), b64: u.slice(u.indexOf(",") + 1)}));
+  const key = settings.keys[prov];
+  if (prov === "gemini"){
+    const model = (fetchedModels.gemini || []).find(m => /flash/.test(m) && !/lite/.test(m)) || "gemini-2.5-flash";
+    const j = await httpJson(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {method:"POST",
+      headers:{"x-goog-api-key":key, "content-type":"application/json"},
+      body: JSON.stringify({contents:[{role:"user", parts:[...parts.map(p => ({inlineData:{mimeType:p.mime, data:p.b64}})), {text:prompt}]}]})});
+    return (j.candidates?.[0]?.content?.parts || []).filter(x => !x.thought).map(x => x.text || "").join("");
+  }
+  if (prov === "openai"){
+    const model = settings.participants.find(p => p.provider === "openai")?.model || "gpt-5-mini";
+    const j = await httpJson("https://api.openai.com/v1/chat/completions", {method:"POST", headers:{"Authorization":"Bearer " + key, "content-type":"application/json"},
+      body: JSON.stringify({model, messages:[{role:"user", content:[{type:"text", text:prompt}, ...dataUrls.map(u => ({type:"image_url", image_url:{url:u}}))]}]})});
+    return j.choices?.[0]?.message?.content || "";
+  }
+  const model = settings.participants.find(p => p.provider === "anthropic")?.model || "claude-haiku-5-5";
+  const j = await httpJson("https://api.anthropic.com/v1/messages", {method:"POST", headers:{"x-api-key":key, "anthropic-version":"2023-06-01", "content-type":"application/json", "anthropic-dangerous-direct-browser-access":"true"},
+    body: JSON.stringify({model, max_tokens:4000, messages:[{role:"user", content:[...parts.map(p => ({type:"image", source:{type:"base64", media_type:p.mime, data:p.b64}})), {type:"text", text:prompt}]}]})});
+  return (j.content || []).filter(b => b.type === "text").map(b => b.text).join("");
+}
+
+async function readPdf(file){
+  await loadScript("vendor/pdf.min.js");
+  pdfjsLib.GlobalWorkerOptions.workerSrc = "vendor/pdf.worker.min.js";
+  const pdf = await pdfjsLib.getDocument({data: await readAs(file, "readAsArrayBuffer")}).promise;
+  let out = "";
+  for (let i = 1; i <= pdf.numPages && out.length < MAX_FILE_CHARS; i++){
+    const tc = await (await pdf.getPage(i)).getTextContent();
+    out += `\n[стр. ${i}]\n` + tc.items.map(it => it.str + (it.hasEOL ? "\n" : " ")).join("");
+  }
+  const letters = out.replace(/\[стр\. \d+\]|\s/g, "").length;
+  if (letters > 30 * Math.min(pdf.numPages, 3)) return {text: out.trim()};
+  // скан без текстового слоя — распознаём первые страницы как картинки
+  const imgs = [];
+  for (let i = 1; i <= Math.min(pdf.numPages, 5); i++){
+    const page = await pdf.getPage(i), vp = page.getViewport({scale: 1.6});
+    const cv = document.createElement("canvas"); cv.width = vp.width; cv.height = vp.height;
+    await page.render({canvasContext: cv.getContext("2d"), viewport: vp}).promise;
+    imgs.push(cv.toDataURL("image/jpeg", 0.8));
+  }
+  const d = await describeImages(imgs, $("#input").value);
+  return {text: `(скан PDF, распознано ${imgs.length} из ${pdf.numPages} стр.)\n` + d, thumb: await thumbOf(imgs[0])};
+}
+
+async function processFile(file){
+  const name = file.name || "файл", ext = (name.split(".").pop() || "").toLowerCase(), type = file.type || "";
+  if (file.size > 25 * 1024 * 1024) throw new Error("Файл больше 25 МБ");
+  if (type.startsWith("image/") || ["jpg","jpeg","png","webp","gif","heic","heif","bmp"].includes(ext)){
+    const raw = await readAs(file, "readAsDataURL");
+    let jpg; try { jpg = await imageToJpeg(raw); } catch { throw new Error("Не удалось открыть картинку (попробуйте JPG/PNG)"); }
+    const d = await describeImages([jpg], $("#input").value);
+    return {kind:"image", text:"(изображение; описание сделано ИИ со зрением)\n" + d, thumb: await thumbOf(jpg)};
+  }
+  if (ext === "pdf" || type === "application/pdf") return {kind:"pdf", ...(await readPdf(file))};
+  if (ext === "docx"){
+    await loadScript("vendor/mammoth.browser.min.js");
+    const r = await mammoth.extractRawText({arrayBuffer: await readAs(file, "readAsArrayBuffer")});
+    return {kind:"doc", text:r.value.trim()};
+  }
+  if (["xlsx","xls","ods"].includes(ext)){
+    await loadScript("vendor/xlsx.full.min.js");
+    const wb = XLSX.read(await readAs(file, "readAsArrayBuffer"), {type:"array"});
+    return {kind:"sheet", text: wb.SheetNames.map(n => `[Лист «${n}»]\n` + XLSX.utils.sheet_to_csv(wb.Sheets[n], {blankrows:false})).join("\n\n")};
+  }
+  if (ext === "doc") throw new Error("Старый формат .doc не поддерживается — сохраните как .docx или PDF");
+  const text = await readAs(file, "readAsText");
+  if (/\u0000/.test(text.slice(0, 2000))) throw new Error("Этот тип файла не поддерживается");
+  return {kind:"text", text};
+}
+
+async function addFiles(list){
+  for (const file of list){
+    const item = {id: uid(), name: file.name || "файл", busy: true};
+    pending.push(item); renderPending();
+    try {
+      const r = await processFile(file);
+      let t = (r.text || "").trim() || "(в файле не найдено текста)";
+      if (t.length > MAX_FILE_CHARS) t = t.slice(0, MAX_FILE_CHARS) + `\n…[файл обрезан: показаны первые ${MAX_FILE_CHARS} символов]`;
+      const used = pending.filter(f => f !== item && f.text).reduce((n, f) => n + f.text.length, 0);
+      if (used + t.length > MAX_TOTAL_CHARS){ t = t.slice(0, Math.max(0, MAX_TOTAL_CHARS - used)) + "\n…[обрезано: слишком много текста в одном сообщении]"; toast("Файлов много — часть текста обрезана"); }
+      Object.assign(item, r, {text: t, busy: false});
+    } catch(e){ Object.assign(item, {busy:false, error: e.message}); toast("«" + item.name + "»: " + e.message); }
+    renderPending();
+  }
+}
+function fileChip(f, removable){
+  const d = document.createElement("div"); d.className = "file" + (f.busy ? " busy" : "");
+  const icon = {image:"🖼", pdf:"📄", doc:"📝", sheet:"📊", text:"📃"}[f.kind] || "📎";
+  if (f.thumb){ const im = document.createElement("img"); im.src = f.thumb; im.alt = ""; d.appendChild(im); }
+  else { const s = document.createElement("span"); s.textContent = f.error ? "⚠️" : icon; d.appendChild(s); }
+  const n = document.createElement("span"); n.className = "n";
+  n.textContent = f.name + (f.busy ? " — читаю…" : f.error ? " — ошибка" : ""); d.appendChild(n);
+  if (removable){ const b = document.createElement("button"); b.textContent = "✕"; b.setAttribute("aria-label", "Убрать");
+    b.onclick = () => { pending = pending.filter(x => x !== f); renderPending(); }; d.appendChild(b); }
+  else if (f.text){ d.style.cursor = "pointer"; d.title = "Показать, что увидели ИИ"; d.onclick = () => { $("#editorTitle").textContent = "Содержимое: " + f.name; $("#editor").value = f.text; $("#btnSaveEdit").style.display = "none"; $("#editorNote").style.display = "none"; openSheet("sheetEditor"); }; }
+  return d;
+}
+function renderPending(){
+  const box = $("#pending"); box.innerHTML = "";
+  pending.forEach(f => box.appendChild(fileChip(f, true)));
+}
+
 
 /* ================= Отрисовка ================= */
 const $ = s => document.querySelector(s);
@@ -549,6 +704,7 @@ function render(){
     }
     const body = document.createElement("div"); body.className = "body"; body.innerHTML = md(m.text);
     d.append(head, body);
+    if (m.files?.length){ const fb = document.createElement("div"); fb.className = "files"; m.files.forEach(f => fb.appendChild(fileChip(f, false))); d.appendChild(fb); }
     if (m.type === "agent" && i < c.messages.length - 1 && m.text.length > 700){
       body.classList.add("collapse");
       const b = document.createElement("button"); b.className = "more-btn"; b.textContent = "Показать полностью";
@@ -560,7 +716,7 @@ function render(){
       const mk = (label, fn, primary) => { const b = document.createElement("button"); b.className = "chip" + (primary ? " primary" : ""); b.textContent = label; b.onclick = fn; act.appendChild(b); };
       mk("📋 Копировать", () => copy(m.text)); mk("📤 Поделиться", () => share(m.text));
       if (!c.closed){
-        mk("✍️ Править вручную", () => { $("#editor").value = m.text; openSheet("sheetEditor"); });
+        mk("✍️ Править вручную", () => { $("#editorTitle").textContent = "Править итог вручную"; $("#btnSaveEdit").style.display = ""; $("#editorNote").style.display = ""; $("#editor").value = m.text; openSheet("sheetEditor"); });
         mk("🔁 Ещё раунд", () => runCouncil("more", 1));
         mk("✅ Готово", () => { c.closed = true; saveChats(); render(); }, true);
       }
@@ -574,14 +730,14 @@ function render(){
 }
 function updateComposer(){
   const c = cur(), btn = $("#send"), input = $("#input");
-  btn.textContent = running ? "■" : "➤"; btn.classList.toggle("stop", !!running);
+  btn.textContent = running ? "■" : "➤"; btn.classList.toggle("stop", !!running); $("#btnAttach").disabled = !!running;
   const editing = c && !c.closed;
   input.placeholder = running ? "Совет обсуждает…" : editing ? "Напишите правку…" : "Опишите задачу…";
   $("#hint").textContent = running ? "Нажмите ■, чтобы остановить" :
     editing ? "Ваше сообщение станет правкой к итогу. Новая задача — через ☰." :
     "🎭 " + (active().map(p => roleName(p.role)).join(", ") || "нет участников") + ` · раундов: ${settings.rounds} (нажмите, чтобы изменить)`;
 }
-async function copy(t){ try{ await navigator.clipboard.writeText(t); toast("Скопировано"); }catch{ $("#editor").value = t; openSheet("sheetEditor"); } }
+async function copy(t){ try{ await navigator.clipboard.writeText(t); toast("Скопировано"); }catch{ $("#editorTitle").textContent = "Выделите и скопируйте"; $("#btnSaveEdit").style.display = "none"; $("#editorNote").style.display = "none"; $("#editor").value = t; openSheet("sheetEditor"); } }
 async function share(t){ if (navigator.share){ try{ await navigator.share({text:t}); }catch{} } else copy(t); }
 function toast(t){ const d = document.createElement("div"); d.textContent = t;
   d.style.cssText = "position:fixed;left:50%;bottom:110px;transform:translateX(-50%);background:#333;color:#fff;padding:8px 14px;border-radius:20px;z-index:20;font-size:14px;max-width:90vw;text-align:center";
@@ -743,6 +899,8 @@ $("#btnRoles").onclick = () => openSheet("sheetRoles");
 $("#btnChats").onclick = () => openSheet("sheetChats");
 $("#hint").onclick = () => { if (!running && !(cur() && !cur().closed)) openSheet("sheetRoles"); };
 $("#send").onclick = () => running ? running.abort() : send();
+$("#btnAttach").onclick = () => { if (!running) $("#fileInput").click(); };
+$("#fileInput").onchange = e => { const fl = [...e.target.files]; e.target.value = ""; addFiles(fl); };
 const input = $("#input");
 function autosize(){ input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, window.innerHeight * .4) + "px"; }
 input.addEventListener("input", autosize);
