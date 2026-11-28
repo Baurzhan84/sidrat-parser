@@ -13,8 +13,8 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
+<script src="vendor/marked.min.js"></script>
+<script src="vendor/purify.min.js"></script>
 <style>
 :root{
   --bg:#f6f6f8;--panel:#fff;--text:#1b1b22;--muted:#6b6b78;--line:#e3e3ea;
@@ -147,7 +147,11 @@ textarea.f-input{resize:vertical;min-height:64px}
   <div class="card">
     <h3>Шаблон ролей</h3>
     <select class="f-input" id="preset"></select>
-    <div class="small" style="margin-top:6px">Заполняет роли ниже — потом их можно поправить вручную.</div>
+    <div class="small" style="margin-top:6px">Шаблон заполняет роли ниже. Роли можно писать любые: под любую тему и задачу.</div>
+    <div class="row" style="margin-top:8px">
+      <button class="chip" id="btnSavePreset">💾 Сохранить роли как шаблон</button>
+      <button class="chip" id="btnDelPreset" style="display:none">🗑 Удалить шаблон</button>
+    </div>
   </div>
   <div id="agentCards"></div>
   <div class="card">
@@ -158,7 +162,7 @@ textarea.f-input{resize:vertical;min-height:64px}
       <div><label class="f">Итог собирает</label><select class="f-input" id="finalizer"></select></div>
     </div>
     <label class="f">Общие указания для всех (необязательно)</label>
-    <textarea class="f-input" id="common" placeholder="Например: отвечать кратко, для рынка Казахстана, цены в тенге"></textarea>
+    <textarea class="f-input" id="common" placeholder="Например: отвечайте кратко и простым языком; я новичок в этой теме"></textarea>
   </div>
   <button class="btn" id="btnCheck">Проверить ключи и загрузить модели</button>
   <div class="card" style="margin-top:12px">
@@ -198,26 +202,43 @@ const IDS = Object.keys(AGENTS);
 
 const PRESETS = {
   "Универсальный": {
-    claude:"Автор: пишет основу решения, отвечает за ясность и структуру.",
-    gpt:"Критик: ищет ошибки, слабые места, риски и пропущенное, предлагает конкретные исправления.",
-    gemini:"Аналитик: проверяет факты, цифры и логику, добавляет недостающие данные и альтернативы."},
-  "Бизнес и стратегия": {
-    claude:"Стратег: формулирует план, цели, шаги и приоритеты.",
-    gpt:"Финансист: считает экономику — затраты, выручку, маржу, окупаемость, риски.",
-    gemini:"Маркетолог и исследователь рынка: конкуренты, клиенты, каналы продаж, цены."},
-  "Тексты и реклама": {
-    claude:"Копирайтер: пишет текст живым, понятным языком.",
-    gpt:"Редактор: сокращает, усиливает заголовки и призыв к действию, убирает воду.",
-    gemini:"Взгляд клиента: оценивает, поверит ли и купит ли целевая аудитория, что смущает."},
-  "Документы и договоры": {
-    claude:"Составитель: готовит текст документа чётко и полно.",
-    gpt:"Юрист: ищет риски, двусмысленности и невыгодные условия, предлагает формулировки.",
-    gemini:"Проверяющий: сверяет с практикой и законодательством, находит пропущенные пункты."},
+    claude:"Автор: пишет основу ответа, отвечает за ясность и структуру.",
+    gpt:"Критик: ищет ошибки, слабые места и пропущенное, предлагает конкретные исправления.",
+    gemini:"Проверяющий: проверяет факты и логику, добавляет недостающее и альтернативы."},
+  "Важное решение": {
+    claude:"Адвокат «за»: находит сильные стороны и возможности каждого варианта.",
+    gpt:"Адвокат дьявола: ищет риски, скрытые минусы и худшие сценарии.",
+    gemini:"Судья: взвешивает аргументы обеих сторон и даёт рекомендацию с критериями выбора."},
+  "Тексты и посты": {
+    claude:"Автор: пишет текст живым, понятным языком.",
+    gpt:"Редактор: сокращает, убирает воду, усиливает начало и концовку.",
+    gemini:"Читатель: честно говорит, что скучно, непонятно или не цепляет."},
+  "Учёба и объяснения": {
+    claude:"Учитель: объясняет тему простыми словами, с примерами.",
+    gpt:"Экзаменатор: проверяет точность, находит упрощения, которые искажают суть.",
+    gemini:"Ученик: задаёт вопросы, которые возникнут у новичка, и просит пояснить сложное."},
+  "Идеи и творчество": {
+    claude:"Генератор идей: предлагает смелые и необычные варианты.",
+    gpt:"Практик: оценивает, что реально сделать, и доводит идеи до выполнимых.",
+    gemini:"Скептик: отсекает банальное и избитое, требует оригинальности."},
+  "Письма и документы": {
+    claude:"Составитель: пишет письмо или документ чётко и полно.",
+    gpt:"Юрист: ищет двусмысленности, риски и невыгодные формулировки.",
+    gemini:"Получатель: оценивает, как текст воспримет адресат, и что стоит смягчить или уточнить."},
+  "Бизнес-идея": {
+    claude:"Стратег: план, цели, шаги и приоритеты.",
+    gpt:"Финансист: затраты, доходы, окупаемость и риски.",
+    gemini:"Маркетолог: клиенты, конкуренты, как продвигать."},
+  "Путешествия и планы": {
+    claude:"Планировщик: составляет маршрут и расписание по дням.",
+    gpt:"Бюджетник: считает расходы и предлагает, где сэкономить.",
+    gemini:"Местный гид: советует интересные места, нюансы, безопасность и чего избегать."},
   "Программирование": {
     claude:"Разработчик: пишет решение и код.",
     gpt:"Ревьюер: ищет баги, уязвимости и крайние случаи.",
-    gemini:"Архитектор: оценивает подход, производительность и предлагает более простые варианты."},
+    gemini:"Архитектор: оценивает подход и предлагает более простые варианты."},
 };
+const allPresets = () => Object.assign({}, PRESETS, Object.fromEntries(Object.entries(settings.customPresets || {}).map(([k, v]) => ["⭐ " + k, v])));
 
 const LS = {
   get(k, d){ try{ const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; }catch{ return d; } },
@@ -226,7 +247,7 @@ const LS = {
 
 const defaultSettings = () => ({
   agents: Object.fromEntries(IDS.map(id => [id, {on:true, key:"", model:AGENTS[id].models[0], role:PRESETS["Универсальный"][id]}])),
-  rounds: 2, finalizer: "claude", common: "", theme: "",
+  rounds: 2, finalizer: "claude", common: "", theme: "", customPresets: {},
 });
 let settings = Object.assign(defaultSettings(), LS.get("council.settings", {}));
 for (const id of IDS) settings.agents[id] = Object.assign(defaultSettings().agents[id], settings.agents[id] || {});
@@ -481,7 +502,8 @@ function toast(t){ const d = document.createElement("div"); d.textContent = t;
 
 /* ============ Настройки ============ */
 function renderSettings(){
-  $("#preset").innerHTML = `<option value="">— выбрать —</option>` + Object.keys(PRESETS).map(p => `<option>${esc(p)}</option>`).join("");
+  $("#preset").innerHTML = `<option value="">— выбрать —</option>` + Object.keys(allPresets()).map(p => `<option>${esc(p)}</option>`).join("");
+  $("#btnDelPreset").style.display = "none";
   $("#agentCards").innerHTML = IDS.map(id => {
     const a = settings.agents[id];
     const opts = [...new Set([...(fetchedModels[id] || []), ...AGENTS[id].models])];
@@ -513,9 +535,12 @@ document.addEventListener("input", e => {
   else if (el.id === "theme"){ settings.theme = el.value; saveSettings(); applyTheme(); }
 });
 document.addEventListener("change", e => {
-  if (e.target.id === "preset" && PRESETS[e.target.value]){
-    for (const id of IDS) settings.agents[id].role = PRESETS[e.target.value][id];
-    saveSettings(); renderSettings(); toast("Роли обновлены");
+  if (e.target.id === "preset" && allPresets()[e.target.value]){
+    const name = e.target.value;
+    for (const id of IDS) settings.agents[id].role = allPresets()[name][id];
+    saveSettings(); renderSettings(); $("#preset").value = name;
+    $("#btnDelPreset").style.display = name.startsWith("⭐ ") ? "" : "none";
+    toast("Роли обновлены");
   } else if (e.target.dataset?.a) e.target.dispatchEvent(new Event("input", {bubbles:true}));
 });
 $("#btnCheck").onclick = async () => {
@@ -534,6 +559,19 @@ $("#btnCheck").onclick = async () => {
         `⚠️ Ключ работает, но модели «${settings.agents[id].model}» нет. Выберите из списка (нажмите на поле «Модель»). Доступно: ${list.slice(0, 6).join(", ")}…`;
     }catch(e){ st.className = "status bad"; st.textContent = "❌ " + e.message; }
   }
+};
+
+$("#btnSavePreset").onclick = () => {
+  const name = (prompt("Название шаблона (например: «Мой фитнес-совет»)") || "").trim();
+  if (!name) return;
+  settings.customPresets = settings.customPresets || {};
+  settings.customPresets[name] = Object.fromEntries(IDS.map(id => [id, settings.agents[id].role]));
+  saveSettings(); renderSettings(); $("#preset").value = "⭐ " + name; $("#btnDelPreset").style.display = ""; toast("Шаблон сохранён");
+};
+$("#btnDelPreset").onclick = () => {
+  const name = $("#preset").value.replace(/^⭐ /, "");
+  if (!settings.customPresets?.[name] || !confirm("Удалить шаблон «" + name + "»?")) return;
+  delete settings.customPresets[name]; saveSettings(); renderSettings();
 };
 
 /* ============ Чаты ============ */
@@ -567,8 +605,14 @@ $("#btnSaveEdit").onclick = () => {
 };
 
 /* ============ Общие UI ============ */
-function openSheet(id){ if (id === "sheetSettings") renderSettings(); if (id === "sheetChats") renderChats(); $("#" + id).classList.add("open"); }
-function closeSheets(){ document.querySelectorAll(".sheet").forEach(s => s.classList.remove("open")); }
+function openSheet(id){
+  if (id === "sheetSettings") renderSettings(); if (id === "sheetChats") renderChats();
+  if (!document.querySelector(".sheet.open")) history.pushState({sheet:1}, "");
+  $("#" + id).classList.add("open");
+}
+function hideSheets(){ document.querySelectorAll(".sheet").forEach(s => s.classList.remove("open")); }
+function closeSheets(){ if (history.state?.sheet) history.back(); else hideSheets(); }
+window.addEventListener("popstate", hideSheets); // кнопка «Назад» на Android закрывает окно
 document.querySelectorAll(".sheet").forEach(s => s.addEventListener("click", e => { if (e.target === s || e.target.closest("[data-close]")) closeSheets(); }));
 $("#btnSettings").onclick = () => openSheet("sheetSettings");
 $("#btnChats").onclick = () => openSheet("sheetChats");
@@ -581,7 +625,7 @@ function applyTheme(){ if (settings.theme) document.documentElement.dataset.them
 applyTheme();
 render();
 if (!activeAgents().some(id => settings.agents[id].key)) setTimeout(() => openSheet("sheetSettings"), 300);
-if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+if (!window.Capacitor && "serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 </script>
 </body>
 </html>
