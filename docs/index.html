@@ -129,6 +129,7 @@ textarea.f-input{resize:vertical;min-height:64px}
     <button class="icon-btn" id="btnChats" aria-label="Чаты">☰</button>
     <h1 id="title">Совет ИИ</h1>
     <div class="dots" id="dots"></div>
+    <button class="icon-btn" id="btnRoles" aria-label="Роли">🎭</button>
     <button class="icon-btn" id="btnSettings" aria-label="Настройки">⚙️</button>
   </header>
   <main id="feed"></main>
@@ -144,15 +145,6 @@ textarea.f-input{resize:vertical;min-height:64px}
 <!-- Настройки -->
 <div class="sheet" id="sheetSettings"><div class="panel">
   <h2><span>Настройки</span><button class="icon-btn" data-close>✕</button></h2>
-  <div class="card">
-    <h3>Шаблон ролей</h3>
-    <select class="f-input" id="preset"></select>
-    <div class="small" style="margin-top:6px">Шаблон заполняет роли ниже. Роли можно писать любые: под любую тему и задачу.</div>
-    <div class="row" style="margin-top:8px">
-      <button class="chip" id="btnSavePreset">💾 Сохранить роли как шаблон</button>
-      <button class="chip" id="btnDelPreset" style="display:none">🗑 Удалить шаблон</button>
-    </div>
-  </div>
   <div id="agentCards"></div>
   <div class="card">
     <h3>Обсуждение</h3>
@@ -170,6 +162,27 @@ textarea.f-input{resize:vertical;min-height:64px}
     <select class="f-input" id="theme"><option value="">Как в системе</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select>
   </div>
   <p class="small">Ключи хранятся только в этом браузере на вашем телефоне и отправляются напрямую в Anthropic, OpenAI и Google. Если откроете приложение на другом устройстве, ключи нужно будет ввести заново.</p>
+</div></div>
+
+<!-- Роли -->
+<div class="sheet" id="sheetRoles"><div class="panel">
+  <h2><span>🎭 Роли</span><button class="icon-btn" data-close>✕</button></h2>
+  <div class="card">
+    <h3>Быстро: роли через запятую</h3>
+    <input class="f-input" id="quickRoles" placeholder="например: режиссёр, сценарист-постановщик, зритель">
+    <button class="btn" id="btnQuick">Распределить роли</button>
+    <div class="small" style="margin-top:6px">Первая роль достанется Claude, вторая — ChatGPT, третья — Gemini (только включённым). Подробнее каждую роль можно расписать ниже.</div>
+  </div>
+  <div class="card">
+    <h3>Шаблон ролей</h3>
+    <select class="f-input" id="preset"></select>
+    <div class="small" style="margin-top:6px">Шаблон заполняет роли ниже. Роли можно писать любые: под любую тему и задачу.</div>
+    <div class="row" style="margin-top:8px">
+      <button class="chip" id="btnSavePreset">💾 Сохранить роли как шаблон</button>
+      <button class="chip" id="btnDelPreset" style="display:none">🗑 Удалить шаблон</button>
+    </div>
+  </div>
+  <div id="roleCards"></div>
 </div></div>
 
 <!-- Чаты -->
@@ -233,6 +246,14 @@ const PRESETS = {
     claude:"Планировщик: составляет маршрут и расписание по дням.",
     gpt:"Бюджетник: считает расходы и предлагает, где сэкономить.",
     gemini:"Местный гид: советует интересные места, нюансы, безопасность и чего избегать."},
+  "Кино и сценарий": {
+    claude:"Режиссёр: видит фильм целиком — образ, темп, атмосферу, как это будет снято.",
+    gpt:"Сценарист-постановщик: пишет сцены, диалоги и структуру сюжета, следит за логикой и драматургией.",
+    gemini:"Зритель: честно говорит, где интересно, где скучно, чему не веришь и что запомнится."},
+  "Экономист, юрист и адвокат": {
+    claude:"Экономист: считает выгоды, затраты, риски в деньгах и последствия для бюджета.",
+    gpt:"Юрист: оценивает законность, нормы права, документы и юридические риски.",
+    gemini:"Адвокат: защищает интересы пользователя, ищет аргументы в его пользу и слабые места другой стороны."},
   "Программирование": {
     claude:"Разработчик: пишет решение и код.",
     gpt:"Ревьюер: ищет баги, уязвимости и крайние случаи.",
@@ -343,7 +364,7 @@ function systemPrompt(id){
 ДРУГИЕ УЧАСТНИКИ:
 ${others}
 ${settings.common ? "\nОБЩИЕ УКАЗАНИЯ ПОЛЬЗОВАТЕЛЯ: " + settings.common + "\n" : ""}
-Правила: держись своей роли; обращайся к коллегам по имени; не повторяй уже сказанное — добавляй, исправляй, спорь по существу; если согласен — скажи коротко. Правки пользователя важнее мнений участников. Пиши на языке пользователя, по делу и конкретно.`;
+Полностью вживись в роль: думай, оценивай и говори так, как это делал бы настоящий человек этой роли или профессии. Правила: держись своей роли; обращайся к коллегам по имени; не повторяй уже сказанное — добавляй, исправляй, спорь по существу; если согласен — скажи коротко. Правки пользователя важнее мнений участников. Пиши на языке пользователя, по делу и конкретно.`;
 }
 
 function transcript(c){
@@ -443,7 +464,7 @@ function render(){
     const hasKeys = activeAgents().some(id => settings.agents[id].key);
     feed.innerHTML = `<div class="empty"><h2>🤝 Совет ИИ</h2>
       <div>Claude, ChatGPT и Gemini обсуждают вашу задачу, исправляют друг друга и выдают итоговый вариант.</div>
-      <ol><li>${hasKeys ? "✅" : "⚙️"} Введите ключи в настройках</li><li>Задайте роли (или выберите шаблон)</li><li>Напишите задачу внизу</li><li>Пишите правки — совет доработает итог</li></ol></div>`;
+      <ol><li>${hasKeys ? "✅" : "⚙️"} Введите ключи в настройках</li><li>🎭 Задайте роли — любые: режиссёр, юрист, зритель…</li><li>Напишите задачу внизу</li><li>Пишите правки — совет доработает итог</li></ol></div>`;
     updateComposer(); return;
   }
   const lastFinalIdx = c.messages.map(m => m.type).lastIndexOf("final");
@@ -483,6 +504,7 @@ function render(){
   updateComposer(); scrollDown();
 }
 
+const shortRole = r => (r || "без роли").split(/[:.—–(]/)[0].trim().slice(0, 40).toLowerCase();
 function updateComposer(){
   const c = cur(), btn = $("#send"), input = $("#input");
   if (running){ btn.textContent = "■"; btn.classList.add("stop"); btn.setAttribute("aria-label", "Остановить"); }
@@ -491,7 +513,7 @@ function updateComposer(){
   input.placeholder = running ? "Совет обсуждает…" : editing ? "Напишите правку…" : "Опишите задачу…";
   $("#hint").textContent = running ? "Нажмите ■, чтобы остановить" :
     editing ? "Ваше сообщение станет правкой к текущему итогу. Новая задача — через ☰." :
-    `Участвуют: ${activeAgents().map(id => AGENTS[id].title).join(", ") || "никто"} · раундов: ${settings.rounds}`;
+    "🎭 " + (activeAgents().map(id => `${AGENTS[id].title} — ${shortRole(settings.agents[id].role)}`).join(" · ") || "никто не включён") + " (нажмите, чтобы изменить)";
 }
 
 async function copy(t){ try{ await navigator.clipboard.writeText(t); toast("Скопировано"); }catch{ $("#editor").value = t; openSheet("sheetEditor"); } }
@@ -501,9 +523,19 @@ function toast(t){ const d = document.createElement("div"); d.textContent = t;
   document.body.appendChild(d); setTimeout(() => d.remove(), 1500); }
 
 /* ============ Настройки ============ */
-function renderSettings(){
+function renderRoles(){
   $("#preset").innerHTML = `<option value="">— выбрать —</option>` + Object.keys(allPresets()).map(p => `<option>${esc(p)}</option>`).join("");
   $("#btnDelPreset").style.display = "none";
+  $("#roleCards").innerHTML = IDS.map(id => {
+    const a = settings.agents[id];
+    return `<div class="card">
+      <h3><span class="dot" style="background:${AGENTS[id].color}"></span><span class="grow">${AGENTS[id].title}</span>
+        <label class="switch"><input type="checkbox" data-a="${id}" data-f="on" ${a.on ? "checked" : ""}><span></span></label></h3>
+      <textarea class="f-input" data-a="${id}" data-f="role" placeholder="Кто он? Например: Адвокат — защищает мои интересы и ищет аргументы в мою пользу">${esc(a.role)}</textarea>
+    </div>`;
+  }).join("");
+}
+function renderSettings(){
   $("#agentCards").innerHTML = IDS.map(id => {
     const a = settings.agents[id];
     const opts = [...new Set([...(fetchedModels[id] || []), ...AGENTS[id].models])];
@@ -515,8 +547,6 @@ function renderSettings(){
       <label class="f">Модель</label>
       <input class="f-input" list="ml-${id}" data-a="${id}" data-f="model" value="${esc(a.model)}">
       <datalist id="ml-${id}">${opts.map(o => `<option value="${esc(o)}">`).join("")}</datalist>
-      <label class="f">Роль</label>
-      <textarea class="f-input" data-a="${id}" data-f="role">${esc(a.role)}</textarea>
       <div class="status" id="st-${id}"></div>
     </div>`;
   }).join("");
@@ -538,7 +568,7 @@ document.addEventListener("change", e => {
   if (e.target.id === "preset" && allPresets()[e.target.value]){
     const name = e.target.value;
     for (const id of IDS) settings.agents[id].role = allPresets()[name][id];
-    saveSettings(); renderSettings(); $("#preset").value = name;
+    saveSettings(); renderRoles(); $("#preset").value = name;
     $("#btnDelPreset").style.display = name.startsWith("⭐ ") ? "" : "none";
     toast("Роли обновлены");
   } else if (e.target.dataset?.a) e.target.dispatchEvent(new Event("input", {bubbles:true}));
@@ -561,17 +591,25 @@ $("#btnCheck").onclick = async () => {
   }
 };
 
+$("#btnQuick").onclick = () => {
+  const roles = $("#quickRoles").value.split(/[,;\n]+/).map(x => x.trim()).filter(Boolean);
+  if (!roles.length) return toast("Напишите роли через запятую");
+  const act = activeAgents();
+  act.forEach((id, i) => { if (roles[i]) settings.agents[id].role = roles[i].charAt(0).toUpperCase() + roles[i].slice(1); });
+  saveSettings(); renderRoles(); render();
+  toast(roles.length > act.length ? `Включено моделей: ${act.length}, лишние роли не использованы` : "Роли распределены");
+};
 $("#btnSavePreset").onclick = () => {
   const name = (prompt("Название шаблона (например: «Мой фитнес-совет»)") || "").trim();
   if (!name) return;
   settings.customPresets = settings.customPresets || {};
   settings.customPresets[name] = Object.fromEntries(IDS.map(id => [id, settings.agents[id].role]));
-  saveSettings(); renderSettings(); $("#preset").value = "⭐ " + name; $("#btnDelPreset").style.display = ""; toast("Шаблон сохранён");
+  saveSettings(); renderRoles(); $("#preset").value = "⭐ " + name; $("#btnDelPreset").style.display = ""; toast("Шаблон сохранён");
 };
 $("#btnDelPreset").onclick = () => {
   const name = $("#preset").value.replace(/^⭐ /, "");
   if (!settings.customPresets?.[name] || !confirm("Удалить шаблон «" + name + "»?")) return;
-  delete settings.customPresets[name]; saveSettings(); renderSettings();
+  delete settings.customPresets[name]; saveSettings(); renderRoles();
 };
 
 /* ============ Чаты ============ */
@@ -606,7 +644,7 @@ $("#btnSaveEdit").onclick = () => {
 
 /* ============ Общие UI ============ */
 function openSheet(id){
-  if (id === "sheetSettings") renderSettings(); if (id === "sheetChats") renderChats();
+  if (id === "sheetSettings") renderSettings(); if (id === "sheetChats") renderChats(); if (id === "sheetRoles") renderRoles();
   if (!document.querySelector(".sheet.open")) history.pushState({sheet:1}, "");
   $("#" + id).classList.add("open");
 }
@@ -615,6 +653,8 @@ function closeSheets(){ if (history.state?.sheet) history.back(); else hideSheet
 window.addEventListener("popstate", hideSheets); // кнопка «Назад» на Android закрывает окно
 document.querySelectorAll(".sheet").forEach(s => s.addEventListener("click", e => { if (e.target === s || e.target.closest("[data-close]")) closeSheets(); }));
 $("#btnSettings").onclick = () => openSheet("sheetSettings");
+$("#btnRoles").onclick = () => openSheet("sheetRoles");
+$("#hint").onclick = () => { if (!running && !(cur() && !cur().closed)) openSheet("sheetRoles"); };
 $("#btnChats").onclick = () => openSheet("sheetChats");
 $("#send").onclick = () => running ? running.abort() : send();
 const input = $("#input");
