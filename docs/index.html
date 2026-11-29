@@ -444,29 +444,66 @@ async function callModel(p, system, prompt, signal, images = []){
   }
 }
 function explain(e, p){
-  const m = e.message || String(e);
-  if (/data policy|No endpoints found/i.test(m)) return m + "\n\n👉 На openrouter.ai откройте Settings → Privacy и разрешите бесплатные модели (Free endpoints), либо выберите другую модель в 🎭.";
-  if (e.status === 429 || /rate limit|quota|exhausted/i.test(m)) return m + `\n\n👉 Похоже, закончился лимит бесплатных запросов у ${PROVIDERS[p.provider].title}. Подождите (минуту или до завтра) или поменяйте этому участнику модель в 🎭.`;
-  if (e.status === 401 || e.status === 403 || /api key|unauthorized|invalid/i.test(m)) return m + "\n\n👉 Проверьте ключ в ⚙️ Настройках.";
-  if (e.status === 404 || /not found|not exist/i.test(m)) return m + "\n\n👉 Такой модели нет. В ⚙️ нажмите «Проверить ключи», затем выберите модель в 🎭.";
+  const m = e.message || String(e), who = friendly(p), svc = PROVIDERS[p.provider].title;
+  if (/credit balance|purchase credits|billing|insufficient_quota|exceeded your current quota|payment/i.test(m))
+    return `У ${svc} закончились деньги на балансе. Пополните его (${p.provider === "anthropic" ? "console.anthropic.com → Billing" : "platform.openai.com → Billing"}) или выберите для этой роли бесплатную модель в 🎭.`;
+  if (/data policy|No endpoints found/i.test(m)) return "OpenRouter не пускает к бесплатным моделям. На openrouter.ai откройте Settings → Privacy и разрешите бесплатные модели (Free endpoints).";
+  if (/high demand|overload|unavailable/i.test(m) || e.status === 503) return `${who} сейчас перегружена (много запросов у всех). Это временно — попробуйте через пару минут или выберите другую модель в 🎭.`;
+  if (/Provider returned error/i.test(m)) return `Сервер бесплатной модели ${who} временно не отвечает. Попробуйте позже или выберите другую модель в 🎭.`;
+  if (e.status === 429 || /rate limit|quota|exhausted/i.test(m)) return `Закончился лимит бесплатных запросов у ${svc}. Подождите (минуту или до завтра) или выберите другую модель в 🎭.`;
+  if (e.status === 401 || e.status === 403 || /api key|unauthorized|invalid/i.test(m)) return `Ключ ${svc} не подходит. Проверьте его в ⚙️ Настройках.`;
+  if (e.status === 404 || /not found|not exist/i.test(m)) return `Модели «${p.model}» больше нет. В ⚙️ нажмите «Проверить ключи», затем выберите модель в 🎭.`;
   if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return "Нет связи с сервером. Проверьте интернет.";
+  if (/нет доступных моделей/.test(m)) return "Ни одна модель сейчас не ответила. Попробуйте чуть позже.";
   return m;
 }
+/* Ошибки, после которых эту модель в текущем обсуждении больше не пробуем */
+const isDead = e => /credit balance|purchase credits|billing|insufficient_quota|exceeded your current quota|payment|api key|unauthorized|invalid.*key|permission/i.test(e.message) || [401,402,403,404].includes(e.status);
+const isTransient = e => e.status === 429 || e.status >= 500 || /overload|high demand|unavailable|Provider returned error|rate limit|Failed to fetch|NetworkError|timeout/i.test(e.message);
+let runDead = new Set();   // "provider|model" или "provider|*" — недоступны в этом обсуждении
+let runErr = {};           // почему они недоступны
+function backupsFor(p){
+  const out = [], k = settings.keys, add = (provider, model) => { const id = provider + "|" + model;
+    if (model && k[provider] && !runDead.has(id) && !runDead.has(provider + "|*") && id !== p.provider + "|" + p.model && !out.some(o => o.provider + "|" + o.model === id)) out.push({...p, provider, model}); };
+  const gem = [...(fetchedModels.gemini || []), ...PROVIDERS.gemini.models].filter(m => /flash|pro/.test(m));
+  const orl = (fetchedModels.openrouter || []).slice(0, 8);
+  if (p.provider === "openrouter"){ orl.forEach(m => add("openrouter", m)); gem.forEach(m => add("gemini", m)); }
+  else { gem.forEach(m => add("gemini", m)); orl.forEach(m => add("openrouter", m)); }
+  return out.slice(0, 3);
+}
 async function ask(p, system, prompt, signal, images = []){
-  let last;
-  for (let i = 0; i < 3; i++){
-    try { const t = (await callModel(p, system, prompt, signal, images) || "").trim(); return {text: t || "(пустой ответ)", saw: images.length > 0}; }
-    catch(e){
-      if (e.name === "AbortError") throw e;
-      last = e;
-      // модель не принимает картинки — повторяем без них (описание картинок и так есть в тексте)
-      if (images.length && e.status >= 400 && e.status < 500 && e.status !== 429 && /image|vision|multimodal|modalit|support/i.test(e.message)){ images = []; i--; continue; }
-      const retry = e.status === 429 || e.status >= 500 || /overload|Failed to fetch|NetworkError/i.test(e.message);
-      if (!retry || i === 2) break;
-      await sleep(e.status === 429 ? 12000 * (i + 1) : 3000 * (i + 1), signal);
+  let first = null;
+  const chain = [p, ...backupsFor(p)];
+  for (let idx = 0; idx < chain.length; idx++){
+    const q = chain[idx], id = q.provider + "|" + q.model;
+    if (runDead.has(id) || runDead.has(q.provider + "|*")){ if (idx === 0) first ||= runErr[id] || runErr[q.provider + "|*"] || null; continue; }
+    let imgs = canSee(q) ? images : [];
+    const tries = idx === 0 ? 2 : 1;
+    for (let t = 0; t < tries; t++){
+      try {
+        const txt = (await callModel(q, system, prompt, signal, imgs) || "").trim();
+        if (!txt) throw new Error("пустой ответ");
+        return {text: txt, saw: imgs.length > 0, via: idx ? q : null, why: idx ? shortWhy(first) : ""};
+      } catch(e){
+        if (e.name === "AbortError") throw e;
+        if (imgs.length && e.status >= 400 && e.status < 500 && e.status !== 429 && /image|vision|multimodal|modalit|support/i.test(e.message)){ imgs = []; t--; continue; }
+        first ||= {e, p:q};
+        if (isDead(e)){ const dk = /credit|billing|quota|payment|api key|unauthorized|key/i.test(e.message) ? q.provider + "|*" : id; runDead.add(dk); runErr[dk] = {e, p:q}; break; }
+        if (isTransient(e) && t < tries - 1){ await sleep(4000, signal); continue; }
+        if (isTransient(e)){ runDead.add(id); runErr[id] = {e, p:q}; }
+        break;
+      }
     }
   }
-  return {text: "⚠️ " + explain(last, p), error:true};
+  return {text: "⚠️ " + explain(first?.e || new Error("нет доступных моделей"), first?.p || p), error:true};
+}
+function shortWhy(f){
+  if (!f) return "";
+  const m = f.e.message || "";
+  if (/credit|billing|quota|payment/i.test(m)) return "нет баланса";
+  if (/high demand|overload|unavailable|503/i.test(m)) return "перегружена";
+  if (f.e.status === 429 || /rate limit/i.test(m)) return "лимит";
+  return "не ответила";
 }
 const sleep = (ms, signal) => new Promise((res, rej) => { const t = setTimeout(res, ms); signal?.addEventListener("abort", () => { clearTimeout(t); rej(new DOMException("", "AbortError")); }); });
 
@@ -564,7 +601,9 @@ async function runCouncil(mode, rounds){
   if (noKey.length){ alert("Нет ключа: " + noKey.join(", ") + ". Откройте ⚙️ Настройки."); openSheet("sheetSettings"); return; }
 
   running = new AbortController(); const signal = running.signal; updateComposer();
+  runDead = new Set(); runErr = {};
   const imgs = await chatImages(c);
+  const label = (p, res) => res.via ? `${friendly(res.via)} вместо ${friendly(p)} (${res.why})` : friendly(p) + (res.saw ? " · 👁 видел фото" : "");
   try{
     for (let r = 1; r <= rounds; r++){
       let instr;
@@ -572,18 +611,21 @@ async function runCouncil(mode, rounds){
       else if (mode === "edit" && r === 1) instr = "Пользователь внёс правку (см. последнюю ПРАВКУ). Обсудите, как её учесть, и предложи конкретные изменения.";
       else instr = `Раунд ${r} из ${rounds}. Ответь коллегам: с чем согласен, с чем спорить, ответь на вопросы к тебе. Двигайтесь к общему решению.`;
       push(c, {type:"round", text:`Раунд ${r} из ${rounds}`});
+      let ok = 0;
       for (const p of ps){
         showTyping(roleName(p.role));
-        const res = await ask(p, systemPrompt(p), `${transcript(c)}\n---\nТВОЙ ХОД, ${roleName(p.role)}. ${instr}`, signal, canSee(p) ? imgs : []);
-        push(c, {type:"agent", pid:p.id, name:roleName(p.role), role:p.role, color:colorOf(p), model:friendly(p) + (res.saw ? " · 👁 видел фото" : ""), text:res.text, error:res.error});
+        const res = await ask(p, systemPrompt(p), `${transcript(c)}\n---\nТВОЙ ХОД, ${roleName(p.role)}. ${instr}`, signal, imgs);
+        if (!res.error) ok++;
+        push(c, {type:"agent", pid:p.id, name:roleName(p.role), role:p.role, color:colorOf(p), model:label(p, res), text:res.text, error:res.error});
       }
+      if (!ok){ push(c, {type:"round", text:"Никто не смог ответить — нажмите «🔁 Повторить» чуть позже"}); return; }
     }
-    const fin = ps.find(p => p.id === settings.finalizer) || ps[0];
+    const fin = ps.find(p => p.id === settings.finalizer && !runDead.has(p.provider + "|*")) || ps.find(p => !runDead.has(p.provider + "|*")) || ps[0];
     showTyping(roleName(fin.role), true);
     const fsys = systemPrompt(fin).replace(/Реплика — до \d+ слов[^.]*\./, "");
-    const res = await ask(fin, fsys, `${transcript(c)}\n---\nФИНАЛ. Собери ИТОГОВЫЙ результат для пользователя на основе всего обсуждения. Учти обоснованные замечания всех участников и ВСЕ правки пользователя. Выдай только готовый результат, без пересказа дискуссии и без ограничения длины. В конце добавь блок «Разногласия:» только если остались спорные моменты (1–3 пункта).`, signal, canSee(fin) ? imgs : []);
-    push(c, res.error ? {type:"agent", name:roleName(fin.role), color:colorOf(fin), role:"итог", model:pLabel(fin), text:res.text, error:true}
-                      : {type:"final", name:roleName(fin.role), model:pLabel(fin), text:res.text});
+    const res = await ask(fin, fsys, `${transcript(c)}\n---\nФИНАЛ. Собери ИТОГОВЫЙ результат для пользователя на основе всего обсуждения. Учти обоснованные замечания всех участников и ВСЕ правки пользователя. Выдай только готовый результат, без пересказа дискуссии и без ограничения длины. В конце добавь блок «Разногласия:» только если остались спорные моменты (1–3 пункта).`, signal, imgs);
+    push(c, res.error ? {type:"agent", name:roleName(fin.role), color:colorOf(fin), role:"итог", model:label(fin, res), text:res.text, error:true}
+                      : {type:"final", name:roleName(fin.role) + (res.via ? " (" + friendly(res.via) + ")" : ""), model:label(fin, res), text:res.text});
   } catch(e){
     if (e.name === "AbortError") push(c, {type:"round", text:"⏹ Остановлено"});
     else push(c, {type:"agent", name:"Ошибка", color:"var(--danger)", text:"⚠️ " + e.message, error:true});
@@ -818,6 +860,13 @@ function render(){
     feed.appendChild(d);
   });
   if (c.closed){ const d = document.createElement("div"); d.className = "round"; d.textContent = "✅ Задача закрыта — напишите новую"; feed.appendChild(d); }
+  else if (!running && c.messages.length && c.messages[c.messages.length - 1].type !== "final"){
+    const act = document.createElement("div"); act.className = "actions"; act.style.justifyContent = "center";
+    const b = document.createElement("button"); b.className = "chip primary"; b.textContent = "🔁 Повторить";
+    const hasFinal = c.messages.some(m => m.type === "final");
+    b.onclick = () => runCouncil(hasFinal ? "more" : "new", hasFinal ? 1 : +settings.rounds);
+    act.appendChild(b); feed.appendChild(act);
+  }
   if (running && typingEl) feed.appendChild(typingEl);
   updateComposer(); scrollDown();
 }
