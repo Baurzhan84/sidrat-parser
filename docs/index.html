@@ -204,7 +204,7 @@ a{color:var(--accent)}
     <select class="f-input" id="theme"><option value="">Как в системе</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select>
   </div>
   <p class="small">Ключи хранятся только на этом телефоне и отправляются напрямую в Google, OpenRouter, OpenAI и Anthropic.</p>
-  <p class="small" style="text-align:center;opacity:.7">Версия 16 · 29.11.2026 (работает в фоне)</p>
+  <p class="small" style="text-align:center;opacity:.7">Версия 17 · 29.11.2026 (свои роли)</p>
 </div></div>
 
 <!-- Участники и роли -->
@@ -304,7 +304,7 @@ function defaultParticipants(){
     {provider:"openrouter", model:""},
     {provider:"openrouter", model:""},
     {provider:"gemini", model:"gemini-flash-lite-latest"},
-  ].map((p, i) => ({id:uid(), on:true, role:PRESETS["Универсальный"][i], ...p}));
+  ].map(p => ({id:uid(), on:true, role:"", ...p}));
 }
 function loadSettings(){
   const s = LS.get("council.settings", null) || {};
@@ -316,6 +316,10 @@ function loadSettings(){
     delete out.agents;
   }
   if (!Array.isArray(out.participants) || !out.participants.length) out.participants = defaultParticipants();
+  if (!out.rolesV2){ // убираем вшитые стандартные роли — роли пользователь пишет сам
+    out.participants.forEach(p => { if (PRESETS["Универсальный"].includes(p.role)) p.role = ""; });
+    out.rolesV2 = true;
+  }
   for (const [k, v] of Object.entries(out.customPresets || {})) if (!Array.isArray(v)) out.customPresets[k] = Object.values(v);
   return out;
 }
@@ -342,6 +346,8 @@ function modelOptions(){
   add("Бесплатно через OpenRouter", "openrouter", or, 30);
   return out;
 }
+/* «Семья» модели: Nemotron Ultra и Nemotron Super — одна семья, двух ролей ей не даём */
+const famKey = q => friendly(q);
 function friendly(p){
   const m = (p.model || "").toLowerCase();
   if (p.provider === "anthropic") return "Claude";
@@ -364,10 +370,9 @@ async function buildLineup(){
     if (!fetchedModels.openrouter?.length){ try { fetchedModels.openrouter = await fetchFreeOpenRouter(); LS.set("council.models2", fetchedModels); } catch {} }
     const or = fetchedModels.openrouter || [];
     // разные «семьи» моделей — так спор живее
-    const fam = id => id.split("/")[0];
     for (const m of or){
       if (line.length >= 4) break;
-      if (m === OR_AUTO || line.some(l => l.model === m || (l.provider === "openrouter" && fam(l.model) === fam(m)))) continue;
+      if (m === OR_AUTO || line.some(l => famKey(l) === famKey({provider:"openrouter", model:m}))) continue;
       line.push({provider:"openrouter", model:m});
     }
     if (line.length < 3 && or.includes(OR_AUTO)) line.push({provider:"openrouter", model:OR_AUTO});
@@ -376,7 +381,7 @@ async function buildLineup(){
   if (k.gemini && line.length < 3) line.push({provider:"gemini", model: pickFrom("gemini", /lite/) || "gemini-flash-lite-latest"});
   if (!line.length) return false;
   const old = settings.participants;
-  settings.participants = line.map((l, i) => ({id: old[i]?.id || uid(), on:true, role: old[i]?.role || PRESETS["Универсальный"][i] || "Участник", ...l}));
+  settings.participants = line.map((l, i) => ({id: old[i]?.id || uid(), on:true, role: old[i]?.role || "", ...l}));
   settings.lineupV2 = true; saveSettings(); return true;
 }
 const pLabel = p => `${PROVIDERS[p.provider].title}${p.model ? " · " + shortModel(p.model) : ""}`;
@@ -485,18 +490,28 @@ const isDead = e => /credit balance|purchase credits|billing|insufficient_quota|
 const isTransient = e => e.status === 429 || e.status >= 500 || /overload|high demand|unavailable|Provider returned error|rate limit|Failed to fetch|NetworkError|network error|Load failed|timeout|пустой ответ/i.test(e.message);
 let runDead = new Set();   // "provider|model" или "provider|*" — недоступны в этом обсуждении
 let runErr = {};           // почему они недоступны
-function backupsFor(p){
+let runSub = {};           // участник → запасная модель, которая уже играет его роль
+const mid = q => q.provider + "|" + q.model;
+/* Одна модель — одна роль: запасной не может стать модель другого участника или чужая запасная */
+function takenBy(p){
+  const t = new Set(active().filter(x => x.id !== p.id).map(famKey));
+  Object.entries(runSub).forEach(([pid, id]) => { if (pid !== p.id){ const [pr, ...m] = id.split("|"); t.add(famKey({provider:pr, model:m.join("|")})); } });
+  return t;
+}
+function backupsFor(p, shared){
+  const taken = shared ? new Set() : takenBy(p);
   const out = [], k = settings.keys, add = (provider, model) => { const id = provider + "|" + model;
-    if (model && k[provider] && !runDead.has(id) && !runDead.has(provider + "|*") && id !== p.provider + "|" + p.model && !out.some(o => o.provider + "|" + o.model === id)) out.push({...p, provider, model}); };
+    if (model && k[provider] && !taken.has(famKey({provider, model})) && !runDead.has(id) && !runDead.has(provider + "|*") && id !== mid(p) && !out.some(o => mid(o) === id)) out.push({...p, provider, model}); };
+  const sub = runSub[p.id]; if (sub && !shared){ const [pr, ...m] = sub.split("|"); add(pr, m.join("|")); }
   const gem = (fetchedModels.gemini?.length ? fetchedModels.gemini : PROVIDERS.gemini.models).filter(m => /flash|pro/.test(m));
-  const orl = [OR_AUTO, ...(fetchedModels.openrouter || []).filter(m => m !== OR_AUTO).slice(0, 6)];
+  const orl = [...(fetchedModels.openrouter || []).filter(m => m !== OR_AUTO).slice(0, 6), OR_AUTO];  // «Авто» — в конце: может оказаться моделью другой роли
   if (p.provider === "openrouter"){ orl.forEach(m => add("openrouter", m)); gem.forEach(m => add("gemini", m)); }
   else { gem.forEach(m => add("gemini", m)); orl.forEach(m => add("openrouter", m)); }
-  return out.slice(0, 3);
+  return out.slice(0, 5);
 }
-async function ask(p, system, prompt, signal, images = []){
+async function ask(p, system, prompt, signal, images = [], shared = false){
   let first = null;
-  const chain = [p, ...backupsFor(p)];
+  const chain = [p, ...backupsFor(p, shared)];
   for (let idx = 0; idx < chain.length; idx++){
     const q = chain[idx], id = q.provider + "|" + q.model;
     if (runDead.has(id) || runDead.has(q.provider + "|*")){ if (idx === 0) first ||= runErr[id] || runErr[q.provider + "|*"] || null; continue; }
@@ -506,6 +521,7 @@ async function ask(p, system, prompt, signal, images = []){
       try {
         const txt = (await callModel(q, system, prompt, signal, imgs) || "").trim();
         if (!txt) throw new Error("пустой ответ");
+        if (idx && !shared) runSub[p.id] = mid(q);   // эта запасная закреплена за ролью до конца обсуждения
         return {text: txt, saw: imgs.length > 0, via: idx ? q : null, why: idx ? shortWhy(first) : ""};
       } catch(e){
         if (e.name === "AbortError") throw e;
@@ -518,7 +534,8 @@ async function ask(p, system, prompt, signal, images = []){
       }
     }
   }
-  return {text: "⚠️ " + explain(first?.e || new Error("нет доступных моделей"), first?.p || p), error:true};
+  const note = chain.length === 1 && !shared && backupsFor(p, true).length ? "\n\n👉 Свободной запасной модели нет: остальные уже заняты другими ролями, а одна модель не играет две роли." : "";
+  return {text: "⚠️ " + explain(first?.e || new Error("нет доступных моделей"), first?.p || p) + note, error:true};
 }
 function shortWhy(f){
   if (!f) return "";
@@ -583,14 +600,21 @@ async function listPaidOrGemini(pid, key){
 
 /* Подбирает модели участникам, у которых модель не выбрана или недоступна (разные модели — живее спор). */
 function autoAssignModels(){
-  const used = {};
+  const used = new Set();
   for (const p of settings.participants){
     const list = fetchedModels[p.provider];
-    if (!list?.length) continue;
-    if (p.model && list.includes(p.model) && !(used[p.provider] || []).includes(p.model)){ (used[p.provider] ||= []).push(p.model); continue; }
-    if (p.model && list.includes(p.model) && p.provider !== "openrouter") continue;
-    const pick = list.find(m => !(used[p.provider] || []).includes(m) && (p.provider !== "gemini" || /flash/.test(m))) || list[0];
-    p.model = pick; (used[p.provider] ||= []).push(pick);
+    const valid = p.model && (!list?.length || list.includes(p.model));
+    if (valid && !used.has(famKey(p))){ used.add(famKey(p)); continue; }
+    // модель пропала или эта семья уже играет другую роль — ищем свободную (сначала у того же поставщика)
+    const provs = [p.provider, ...["gemini", "openrouter", "openai", "anthropic"].filter(x => x !== p.provider && settings.keys[x])];
+    let found = null;
+    for (const pr of provs){
+      const m = (fetchedModels[pr] || []).find(m => m !== OR_AUTO && !used.has(famKey({provider:pr, model:m})) && !(pr === "gemini" && /lite/.test(m)));
+      if (m){ found = {provider:pr, model:m}; break; }
+    }
+    if (found){ p.provider = found.provider; p.model = found.model; }
+    else if (!valid && list?.length) p.model = list.includes(OR_AUTO) ? OR_AUTO : list[0];
+    if (p.model) used.add(famKey(p));
   }
   saveSettings();
 }
@@ -616,7 +640,7 @@ async function ensureGeminiModels(force){
   settings.participants.forEach(p => { if (p.provider === "gemini" && !list.includes(p.model)){
     const lite = /lite/.test(p.model), pro = /pro/.test(p.model);
     p.model = list.find(m => lite ? /lite/.test(m) : pro ? /pro/.test(m) : /flash/.test(m) && !/lite/.test(m)) || list[0]; } });
-  LS.set("council.models2", fetchedModels); saveSettings();
+  LS.set("council.models2", fetchedModels); autoAssignModels();
 }
 
 /* ================= Логика совета ================= */
@@ -667,7 +691,7 @@ async function runCouncil(mode, rounds){
   if (noKey.length){ alert("Нет ключа: " + noKey.join(", ") + ". Откройте ⚙️ Настройки."); openSheet("sheetSettings"); return; }
 
   running = new AbortController(); const signal = running.signal; updateComposer();
-  runDead = new Set(); runErr = {};
+  runDead = new Set(); runErr = {}; runSub = {};
   await BG.start("Можно свернуть приложение — пришлю уведомление, когда будет готово");
   const imgs = await chatImages(c);
   const label = (p, res) => res.via ? `${friendly(res.via)} вместо ${friendly(p)} (${res.why})` : friendly(p) + (res.saw ? " · 👁 видел фото" : "");
@@ -690,7 +714,7 @@ async function runCouncil(mode, rounds){
     const fin = ps.find(p => p.id === settings.finalizer && !runDead.has(p.provider + "|*")) || ps.find(p => !runDead.has(p.provider + "|*")) || ps[0];
     showTyping(roleName(fin.role), true); BG.update(`${roleName(fin.role)} собирает итог`);
     const fsys = systemPrompt(fin).replace(/Реплика — до \d+ слов[^.]*\./, "");
-    const res = await ask(fin, fsys, `${transcript(c)}\n---\nФИНАЛ. Собери ИТОГОВЫЙ результат для пользователя на основе всего обсуждения. Учти обоснованные замечания всех участников и ВСЕ правки пользователя. Выдай только готовый результат, без пересказа дискуссии и без ограничения длины. В конце добавь блок «Разногласия:» только если остались спорные моменты (1–3 пункта).`, signal, imgs);
+    const res = await ask(fin, fsys, `${transcript(c)}\n---\nФИНАЛ. Собери ИТОГОВЫЙ результат для пользователя на основе всего обсуждения. Учти обоснованные замечания всех участников и ВСЕ правки пользователя. Выдай только готовый результат, без пересказа дискуссии и без ограничения длины. В конце добавь блок «Разногласия:» только если остались спорные моменты (1–3 пункта).`, signal, imgs, true);
     push(c, res.error ? {type:"agent", name:roleName(fin.role), color:colorOf(fin), role:"итог", model:label(fin, res), text:res.text, error:true}
                       : {type:"final", name:roleName(fin.role) + (res.via ? " (" + friendly(res.via) + ")" : ""), model:label(fin, res), text:res.text});
   } catch(e){
@@ -712,6 +736,10 @@ function send(){
   let text = input.value.trim();
   if (!text && !files.length) return;
   if (!text) text = "Посмотрите приложенные файлы.";
+  const noRole = settings.participants.findIndex(p => p.on && !p.role.trim());
+  if (noRole >= 0){ toast(`Напишите роль для «Модели ${noRole + 1}» в 🎭`); openSheet("sheetRoles"); return; }
+  const ps0 = active(), dup = ps0.findIndex((p, i) => ps0.findIndex(x => famKey(x) === famKey(p)) !== i);
+  if (dup >= 0){ toast(`${friendly(ps0[dup])} стоит у двух ролей — выберите другую модель в 🎭`); openSheet("sheetRoles"); return; }
   input.value = ""; autosize(); pending = []; renderPending();
   let c = cur();
   if (!c || c.closed){
@@ -991,6 +1019,12 @@ $("#btnCheck").onclick = async () => {
 };
 
 /* ================= Участники ================= */
+function dupNote(p){
+  const ps = settings.participants, i = ps.indexOf(p);
+  const j = ps.findIndex((x, k) => k !== i && x.on && p.on && x.model && famKey(x) === famKey(p));
+  return j >= 0 ? `⚠️ ${friendly(p)} уже стоит у «Модели ${j + 1}». Выберите другую — одна модель не должна играть две роли.` : "";
+}
+function refreshDup(){ document.querySelectorAll("#pCards .pcard").forEach(c => { const n = c.querySelector("[data-dup]"); if (n) n.textContent = dupNote(settings.participants[+c.dataset.i]); }); }
 function renderParticipants(){
   $("#preset").innerHTML = `<option value="">— выбрать —</option>` + Object.keys(allPresets()).map(p => `<option>${esc(p)}</option>`).join("");
   $("#btnDelPreset").style.display = "none";
@@ -1008,7 +1042,8 @@ function renderParticipants(){
       <select class="f-input" data-p="pick" style="font-weight:600">${groups.map(g => `<optgroup label="${esc(g)}">${list.filter(o => o.group === g).map(o =>
         `<option value="${esc(o.value)}" ${o.value === val ? "selected" : ""} ${o.ok ? "" : "disabled"}>${esc(o.label)}${o.ok ? "" : " — нужен ключ"}</option>`).join("")}</optgroup>`).join("")}</select>
       <label class="f">Роль</label>
-      <textarea class="f-input" data-p="role" rows="2" placeholder="Например: Режиссёр — видит фильм целиком">${esc(p.role)}</textarea>
+      <textarea class="f-input" data-p="role" rows="2" placeholder="Напишите роль, например: Юрист — оценивает законность и риски">${esc(p.role)}</textarea>
+      <div class="small" data-dup style="margin-top:4px;color:var(--danger)">${dupNote(p)}</div>
       <div class="small" data-see style="margin-top:4px">${p.model && !canSee(p) ? "📝 Картинки не видит — получит их описание" : ""}</div>
     </div>`;
   }).join("");
@@ -1046,7 +1081,7 @@ $("#pCards").addEventListener("input", e => {
   else if (f === "role"){ p.role = e.target.value; }
   else if (f === "model"){ p.model = e.target.value.trim(); card.querySelector("[data-mname]").textContent = friendly(p); card.querySelector("[data-see]").textContent = p.model ? (canSee(p) ? "👁 Видит картинки и сканы" : "📝 Картинки не видит — получит их описание") : ""; }
   else if (f === "provider"){ p.provider = e.target.value; p.model = ""; autoAssignModels(); if (!p.model) p.model = PROVIDERS[p.provider].models[0] || ""; saveSettings(); renderParticipants(); }
-  saveSettings(); updateComposer(); $("#dots").innerHTML = settings.participants.map(q => `<span class="dot ${q.on ? "" : "off"}" style="background:${colorOf(q)}"></span>`).join("");
+  refreshDup(); saveSettings(); updateComposer(); $("#dots").innerHTML = settings.participants.map(q => `<span class="dot ${q.on ? "" : "off"}" style="background:${colorOf(q)}"></span>`).join("");
 });
 $("#pCards").addEventListener("change", e => { if (e.target.dataset.p === "provider") return; e.target.dispatchEvent(new Event("input", {bubbles:true})); });
 $("#pCards").addEventListener("click", e => {
