@@ -1,5 +1,5 @@
 // Кэширует оболочку приложения, чтобы оно быстро открывалось. Запросы к API не кэшируются.
-const CACHE = "council-v12";
+const CACHE = "council-v13";
 const SHELL = ["./", "index.html", "manifest.json", "icon-192.png", "vendor/marked.min.js", "vendor/purify.min.js"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener("activate", e => {
