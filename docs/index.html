@@ -204,7 +204,7 @@ a{color:var(--accent)}
     <select class="f-input" id="theme"><option value="">Как в системе</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select>
   </div>
   <p class="small">Ключи хранятся только на этом телефоне и отправляются напрямую в Google, OpenRouter, OpenAI и Anthropic.</p>
-  <p class="small" style="text-align:center;opacity:.7">Версия 15 · 29.11.2026</p>
+  <p class="small" style="text-align:center;opacity:.7">Версия 16 · 29.11.2026 (работает в фоне)</p>
 </div></div>
 
 <!-- Участники и роли -->
@@ -647,6 +647,17 @@ function transcript(c){
     return "";
   }).filter(Boolean).join("\n");
 }
+/* Фоновая работа на Android: пока совет обсуждает, висит уведомление и приложение можно свернуть */
+const BG = {
+  fs: () => window.Capacitor?.Plugins?.ForegroundService,
+  ln: () => window.Capacitor?.Plugins?.LocalNotifications,
+  opts: body => ({id:7001, title:"Совет ИИ обсуждает…", body, smallIcon:"ic_stat_council", serviceType:1, silent:true}),
+  async start(body){ const fs = BG.fs(); if (!fs) return;
+    try { if ((await fs.checkPermissions()).display !== "granted") await fs.requestPermissions(); await fs.startForegroundService(BG.opts(body)); } catch(e){ console.warn(e); } },
+  update(body){ BG.fs()?.updateForegroundService(BG.opts(body)).catch(() => {}); },
+  async stop(msg){ try { await BG.fs()?.stopForegroundService();
+    if (msg && document.hidden) await BG.ln()?.schedule({notifications:[{id:7002, title:"Совет ИИ", body:msg, smallIcon:"ic_stat_council"}]}); } catch(e){ console.warn(e); } },
+};
 async function runCouncil(mode, rounds){
   const c = cur(); if (!c || running) return;
   await Promise.all([ensureFreeModels(), ensureGeminiModels()]);
@@ -657,6 +668,7 @@ async function runCouncil(mode, rounds){
 
   running = new AbortController(); const signal = running.signal; updateComposer();
   runDead = new Set(); runErr = {};
+  await BG.start("Можно свернуть приложение — пришлю уведомление, когда будет готово");
   const imgs = await chatImages(c);
   const label = (p, res) => res.via ? `${friendly(res.via)} вместо ${friendly(p)} (${res.why})` : friendly(p) + (res.saw ? " · 👁 видел фото" : "");
   try{
@@ -668,7 +680,7 @@ async function runCouncil(mode, rounds){
       push(c, {type:"round", text:`Раунд ${r} из ${rounds}`});
       let ok = 0;
       for (const p of ps){
-        showTyping(roleName(p.role));
+        showTyping(roleName(p.role)); BG.update(`Раунд ${r} из ${rounds}: говорит ${roleName(p.role)}`);
         const res = await ask(p, systemPrompt(p), `${transcript(c)}\n---\nТВОЙ ХОД, ${roleName(p.role)}. ${instr}`, signal, imgs);
         if (!res.error) ok++;
         push(c, {type:"agent", pid:p.id, name:roleName(p.role), role:p.role, color:colorOf(p), model:label(p, res), text:res.text, error:res.error});
@@ -676,7 +688,7 @@ async function runCouncil(mode, rounds){
       if (!ok){ push(c, {type:"round", text:"Никто не смог ответить — нажмите «🔁 Повторить» чуть позже"}); return; }
     }
     const fin = ps.find(p => p.id === settings.finalizer && !runDead.has(p.provider + "|*")) || ps.find(p => !runDead.has(p.provider + "|*")) || ps[0];
-    showTyping(roleName(fin.role), true);
+    showTyping(roleName(fin.role), true); BG.update(`${roleName(fin.role)} собирает итог`);
     const fsys = systemPrompt(fin).replace(/Реплика — до \d+ слов[^.]*\./, "");
     const res = await ask(fin, fsys, `${transcript(c)}\n---\nФИНАЛ. Собери ИТОГОВЫЙ результат для пользователя на основе всего обсуждения. Учти обоснованные замечания всех участников и ВСЕ правки пользователя. Выдай только готовый результат, без пересказа дискуссии и без ограничения длины. В конце добавь блок «Разногласия:» только если остались спорные моменты (1–3 пункта).`, signal, imgs);
     push(c, res.error ? {type:"agent", name:roleName(fin.role), color:colorOf(fin), role:"итог", model:label(fin, res), text:res.text, error:true}
@@ -684,7 +696,11 @@ async function runCouncil(mode, rounds){
   } catch(e){
     if (e.name === "AbortError") push(c, {type:"round", text:"⏹ Остановлено"});
     else push(c, {type:"agent", name:"Ошибка", color:"var(--danger)", text:"⚠️ " + e.message, error:true});
-  } finally { running = null; hideTyping(); updateComposer(); render(); }
+  } finally {
+    running = null; hideTyping(); updateComposer(); render();
+    const last = c.messages[c.messages.length - 1];
+    BG.stop(last?.type === "final" ? "✅ Итоговый вариант готов — нажмите, чтобы открыть" : last?.text?.includes("Остановлено") ? "" : "⚠️ Обсуждение прервалось — откройте приложение");
+  }
 }
 function push(c, m){ m.ts = Date.now(); c.messages.push(m); c.updated = m.ts; saveChats(); render(); }
 
@@ -930,7 +946,7 @@ function updateComposer(){
   btn.textContent = running ? "■" : "➤"; btn.classList.toggle("stop", !!running); $("#btnAttach").disabled = !!running;
   const editing = c && !c.closed;
   input.placeholder = running ? "Совет обсуждает…" : editing ? "Напишите правку…" : "Опишите задачу…";
-  $("#hint").textContent = running ? "Нажмите ■, чтобы остановить" :
+  $("#hint").textContent = running ? (window.Capacitor ? "Можно свернуть приложение — по готовности придёт уведомление. ■ — остановить" : "Нажмите ■, чтобы остановить") :
     editing ? "Ваше сообщение станет правкой к итогу. Новая задача — через ☰." :
     "🎭 " + (active().map(p => `${friendly(p)} — ${roleName(p.role).toLowerCase()}`).join(" · ") || "нет участников") + ` · раундов: ${settings.rounds} (нажмите, чтобы изменить)`;
 }
