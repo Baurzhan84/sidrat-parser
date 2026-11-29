@@ -8,7 +8,9 @@
   },
   "dependencies": {
     "@capacitor/android": "7.4.2",
-    "@capacitor/core": "7.4.2"
+    "@capacitor/core": "7.4.2",
+    "@capacitor/local-notifications": "7.0.7",
+    "@capawesome-team/capacitor-android-foreground-service": "7.0.1"
   },
   "devDependencies": {
     "@capacitor/assets": "3.0.5",

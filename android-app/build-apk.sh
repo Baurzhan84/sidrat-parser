@@ -8,6 +8,7 @@ rm -rf www && cp -r ../docs www && rm -f www/sw.js www/*.apk
 [ -d android ] || npx cap add android
 npx cap sync android
 npx capacitor-assets generate --android
+python3 native/patch-android.py   # фоновая служба и значок уведомления
 echo "sdk.dir=$ANDROID_HOME" > android/local.properties
 # номер версии растёт с каждой сборкой, поэтому новая версия всегда ставится поверх старой
 VC=$(( 27000000 + ($(date -u +%s) - 1795824000) / 60 ))  # минуты с 28.11.2026, всегда больше прежних номеров
