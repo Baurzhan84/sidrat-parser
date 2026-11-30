@@ -204,7 +204,7 @@ a{color:var(--accent)}
     <select class="f-input" id="theme"><option value="">Как в системе</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select>
   </div>
   <p class="small">Ключи хранятся только на этом телефоне и отправляются напрямую в Google, OpenRouter, OpenAI и Anthropic.</p>
-  <p class="small" style="text-align:center;opacity:.7">Версия 18 · 30.11.2026</p>
+  <p class="small" style="text-align:center;opacity:.7">Версия 19 · 30.11.2026</p>
 </div></div>
 
 <!-- Участники и роли -->
@@ -248,11 +248,11 @@ a{color:var(--accent)}
 /* ================= Поставщики моделей ================= */
 const PROVIDERS = {
   gemini:     {title:"Gemini", free:true, keyHint:"AIza…", keyUrl:"https://aistudio.google.com/app/apikey",
-               how:"aistudio.google.com → Get API key", models:["gemini-flash-latest","gemini-flash-lite-latest","gemini-pro-latest"]},
+               how:"aistudio.google.com → Get API key", models:["gemini-flash-latest","gemini-3.8-flash","gemini-3.5-flash-lite"]},
   openrouter: {title:"OpenRouter", free:true, keyHint:"sk-or-…", keyUrl:"https://openrouter.ai/keys",
                how:"openrouter.ai → Keys → Create key. Бесплатные модели — с пометкой :free", models:[]},
   openai:     {title:"ChatGPT", free:false, keyHint:"sk-…", keyUrl:"https://platform.openai.com/api-keys",
-               how:"platform.openai.com → API keys (нужно пополнить баланс)", models:["gpt-5","gpt-5-mini"]},
+               how:"platform.openai.com → API keys (нужно пополнить баланс)", models:["gpt-6.2-sol","gpt-6.1-terra","gpt-6-luna"]},
   anthropic:  {title:"Claude", free:false, keyHint:"sk-ant-…", keyUrl:"https://console.anthropic.com/settings/keys",
                how:"console.anthropic.com → API Keys (нужно пополнить баланс)", models:["claude-sonnet-5-5","claude-haiku-5-5","claude-opus-5-5"]},
 };
@@ -303,7 +303,7 @@ function defaultParticipants(){
     {provider:"gemini", model:"gemini-flash-latest"},
     {provider:"openrouter", model:""},
     {provider:"openrouter", model:""},
-    {provider:"gemini", model:"gemini-flash-lite-latest"},
+    {provider:"gemini", model:"gemini-3.5-flash-lite"},
   ].map(p => ({id:uid(), on:true, role:"", ...p}));
 }
 function loadSettings(){
@@ -351,8 +351,9 @@ const famKey = q => friendly(q);
 function friendly(p){
   const m = (p.model || "").toLowerCase();
   if (p.provider === "anthropic") return "Claude";
-  if (p.provider === "openai") return "ChatGPT";
-  if (p.provider === "gemini") return "Gemini" + (/pro/.test(m) ? " Pro" : /lite/.test(m) ? " Lite" : /flash/.test(m) ? " Flash" : "");
+  if (p.provider === "openai"){ const t = m.match(/-(astra|sol|terra|luna|mini|nano|pro)\b/); return "ChatGPT" + (t ? " " + t[1][0].toUpperCase() + t[1].slice(1) : ""); }
+  if (p.provider === "gemini"){ const g4 = m.match(/gemini-(\d+)-([a-z]+)/); if (g4 && !/flash|pro|lite/.test(g4[2])) return `Gemini ${g4[1]} ${g4[2][0].toUpperCase() + g4[2].slice(1)}`;
+    return "Gemini" + (/pro/.test(m) ? " Pro" : /lite/.test(m) ? " Lite" : /flash/.test(m) ? " Flash" : ""); }
   if (p.model === OR_AUTO) return "Авто (любая бесплатная)";
   const fam = [["nemotron","Nemotron (NVIDIA)"],["ernie","ERNIE (Baidu)"],["particle","Particle"],["flint","Flint"],["lfm","LFM (Liquid)"],["gpt-oss","GPT (OpenAI)"],["openai/","GPT (OpenAI)"],["deepseek","DeepSeek"],["llama","Llama (Meta)"],["qwen","Qwen"],["gemma","Gemma (Google)"],
     ["mistral","Mistral"],["glm","GLM"],["kimi","Kimi"],["nemotron","Nemotron (NVIDIA)"],["grok","Grok"],["claude","Claude"],["gemini","Gemini"]];
@@ -364,7 +365,7 @@ async function buildLineup(){
   const k = settings.keys, line = [];
   const pickFrom = (pid, re) => (fetchedModels[pid] || []).find(m => re.test(m));
   if (k.anthropic) line.push({provider:"anthropic", model: pickFrom("anthropic", /sonnet/) || PROVIDERS.anthropic.models[0]});
-  if (k.openai) line.push({provider:"openai", model: pickFrom("openai", /^gpt-5(\.\d)?$/) || PROVIDERS.openai.models[0]});
+  if (k.openai) line.push({provider:"openai", model: pickFrom("openai", /^gpt-\d+(\.\d+)?-sol$/) || PROVIDERS.openai.models[0]});
   if (k.gemini) line.push({provider:"gemini", model: pickFrom("gemini", /flash(?!.*lite)/) || "gemini-flash-latest"});
   if (k.openrouter){
     if (!fetchedModels.openrouter?.length){ try { fetchedModels.openrouter = await fetchFreeOpenRouter(); LS.set("council.models2", fetchedModels); } catch {} }
@@ -377,8 +378,8 @@ async function buildLineup(){
     }
     if (line.length < 3 && or.includes(OR_AUTO)) line.push({provider:"openrouter", model:OR_AUTO});
   }
-  if (k.gemini && line.length < 3) line.push({provider:"gemini", model: pickFrom("gemini", /pro/) || "gemini-pro-latest"});
-  if (k.gemini && line.length < 3) line.push({provider:"gemini", model: pickFrom("gemini", /lite/) || "gemini-flash-lite-latest"});
+  if (k.gemini && line.length < 3) line.push({provider:"gemini", model: pickFrom("gemini", /pro/) || "gemini-3.8-flash"});
+  if (k.gemini && line.length < 3) line.push({provider:"gemini", model: pickFrom("gemini", /lite/) || "gemini-3.5-flash-lite"});
   if (!line.length) return false;
   const old = settings.participants;
   settings.participants = line.map((l, i) => ({id: old[i]?.id || uid(), on:true, role: old[i]?.role || "", ...l}));
@@ -416,6 +417,33 @@ async function chatImages(c){
   for (const id of ids){ const url = await IDB.get(id); if (url) out.push({url, mime:url.slice(5, url.indexOf(";")), b64:url.slice(url.indexOf(",") + 1)}); }
   return out;
 }
+/* Ответ по частям (поток): долгие ответы не обрывают связь. Если сервер прислал обычный JSON — тоже понимаем. */
+async function streamCall(url, opts, onEvent){
+  const r = await fetch(url, opts);
+  if (!r.ok){
+    const j = await r.json().catch(() => ({})), er = (Array.isArray(j) ? j[0] : j)?.error;
+    const e = new Error(er?.metadata?.raw || er?.message || j.message || ("HTTP " + r.status)); e.status = r.status; throw e;
+  }
+  const ct = r.headers.get("content-type") || "";
+  if (!/event-stream/.test(ct) || !r.body?.getReader) return {json: await r.json().catch(() => null)};
+  const reader = r.body.getReader(), dec = new TextDecoder(); let buf = "", text = "";
+  const add = t => { if (t) text += t; };
+  try {
+    for (;;){
+      const {value, done} = await reader.read(); if (done) break;
+      buf += dec.decode(value, {stream:true});
+      let i; while ((i = buf.indexOf("\n")) >= 0){
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line.startsWith("data:")) continue;
+        const d = line.slice(5).trim(); if (d === "[DONE]") return {text};
+        let j; try { j = JSON.parse(d); } catch { continue; }
+        onEvent(j, add);
+      }
+    }
+  } catch(e){ if (e.name !== "AbortError" && text.length > 200) return {text}; throw e; }
+  return {text};
+}
+const errOf = (er, def) => { const e = new Error(er?.metadata?.raw || er?.message || def); e.status = +er?.code || (/overload/i.test(er?.type || "") ? 529 : 502); return e; };
 async function callModel(p, system, prompt, signal, images = []){
   const key = settings.keys[p.provider];
   if (!key) throw new Error(`Нет ключа ${PROVIDERS[p.provider].title}. Откройте ⚙️ Настройки.`);
@@ -423,53 +451,40 @@ async function callModel(p, system, prompt, signal, images = []){
   const userContent = images.length ? [{type:"text", text:prompt}, ...images.map(i => ({type:"image_url", image_url:{url:i.url}}))] : prompt;
   const chat = [{role:"system", content:system}, {role:"user", content:userContent}];
   if (p.provider === "gemini"){
-    const j = await httpJson(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(p.model)}:generateContent`, {
+    let finish = "";
+    const gtext = c => (c?.content?.parts || []).filter(x => !x.thought).map(x => x.text || "").join("");
+    const r = await streamCall(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(p.model)}:streamGenerateContent?alt=sse`, {
       method:"POST", signal, headers:{"x-goog-api-key":key, "content-type":"application/json"},
-      body: JSON.stringify({systemInstruction:{parts:[{text:system}]}, contents:[{role:"user", parts:[...images.map(i => ({inlineData:{mimeType:i.mime, data:i.b64}})), {text:prompt}]}]})});
-    const c = j.candidates?.[0];
-    const t = (c?.content?.parts || []).filter(x => !x.thought).map(x => x.text || "").join("");
-    if (!t && c?.finishReason) throw new Error("Gemini не ответил: " + c.finishReason);
+      body: JSON.stringify({systemInstruction:{parts:[{text:system}]}, contents:[{role:"user", parts:[...images.map(i => ({inlineData:{mimeType:i.mime, data:i.b64}})), {text:prompt}]}]})},
+      (j, add) => { if (j.error) throw errOf(j.error, "Ошибка Gemini"); const c = j.candidates?.[0]; add(gtext(c)); if (c?.finishReason) finish = c.finishReason;
+        if (j.promptFeedback?.blockReason) finish = j.promptFeedback.blockReason; });
+    const t = r.json ? [].concat(r.json || []).map(x => gtext(x.candidates?.[0])).join("") : r.text;
+    if (!t.trim() && finish && finish !== "STOP") throw new Error("Gemini не ответил: " + finish);
     return t;
   }
-  if (p.provider === "openrouter"){
-    // Потоком: бесплатные модели думают долго, а без потока связь рвётся («Нет связи с сервером»)
-    const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {method:"POST", signal,
-      headers:{"Authorization":"Bearer " + key, "content-type":"application/json", "X-Title":"Sovet II"},
-      body: JSON.stringify({model:p.model, messages:chat, stream:true})});
-    if (!r.ok){ const j = await r.json().catch(() => ({}));
-      const e = new Error(j.error?.metadata?.raw || j.error?.message || ("HTTP " + r.status)); e.status = r.status; throw e; }
-    if (!r.body?.getReader){ const j = await r.json(); return j.choices?.[0]?.message?.content || ""; }
-    const reader = r.body.getReader(), dec = new TextDecoder(); let buf = "", text = "";
-    try {
-      for (;;){
-        const {value, done} = await reader.read(); if (done) break;
-        buf += dec.decode(value, {stream:true});
-        let i; while ((i = buf.indexOf("\n")) >= 0){
-          const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
-          if (!line.startsWith("data:")) continue;
-          const d = line.slice(5).trim(); if (d === "[DONE]") return text;
-          let j; try { j = JSON.parse(d); } catch { continue; }
-          if (j.error){ const e = new Error(j.error.metadata?.raw || j.error.message || "Ошибка OpenRouter"); e.status = +j.error.code || 502; throw e; }
-          text += j.choices?.[0]?.delta?.content || "";
-        }
-      }
-    } catch(e){ if (e.name !== "AbortError" && text.length > 200) return text; throw e; }
-    return text;
-  }
-  if (p.provider === "openai"){
-    const j = await httpJson("https://api.openai.com/v1/chat/completions", {method:"POST", signal,
-      headers:{"Authorization":"Bearer " + key, "content-type":"application/json"},
-      body: JSON.stringify({model:p.model, messages:chat})});
-    return j.choices?.[0]?.message?.content || "";
+  if (p.provider === "openrouter" || p.provider === "openai"){
+    const url = p.provider === "openai" ? "https://api.openai.com/v1/chat/completions" : "https://openrouter.ai/api/v1/chat/completions";
+    const headers = {"Authorization":"Bearer " + key, "content-type":"application/json", ...(p.provider === "openrouter" ? {"X-Title":"Sovet II"} : {})};
+    const go = stream => streamCall(url, {method:"POST", signal, headers, body: JSON.stringify({model:p.model, messages:chat, ...(stream ? {stream:true} : {})})},
+      (j, add) => { if (j.error) throw errOf(j.error, "Ошибка " + PROVIDERS[p.provider].title); add(j.choices?.[0]?.delta?.content); });
+    let r; const noStream = p.provider === "openai" && LS.get("council.oaNoStream", false);
+    try { r = await go(!noStream); }
+    catch(e){ // OpenAI не даёт поток неподтверждённым организациям — тогда обычным запросом (и запоминаем)
+      if (p.provider === "openai" && !noStream && e.status === 400 && /stream|verif/i.test(e.message)){ LS.set("council.oaNoStream", true); r = await go(false); } else throw e; }
+    if (r.json?.error) throw errOf(r.json.error, "Ошибка " + PROVIDERS[p.provider].title);
+    return r.json ? (r.json.choices?.[0]?.message?.content || "") : r.text;
   }
   if (p.provider === "anthropic"){
-    const j = await httpJson("https://api.anthropic.com/v1/messages", {method:"POST", signal, headers:{
+    const r = await streamCall("https://api.anthropic.com/v1/messages", {method:"POST", signal, headers:{
         "x-api-key":key, "anthropic-version":"2023-06-01", "content-type":"application/json",
         "anthropic-dangerous-direct-browser-access":"true"},
-      body: JSON.stringify({model:p.model, max_tokens:8000, system, messages:[{role:"user", content: images.length
-        ? [...images.map(i => ({type:"image", source:{type:"base64", media_type:i.mime, data:i.b64}})), {type:"text", text:prompt}] : prompt}]})});
-    return (j.content || []).filter(b => b.type === "text").map(b => b.text).join("");
+      body: JSON.stringify({model:p.model, max_tokens:8000, stream:true, system, messages:[{role:"user", content: images.length
+        ? [...images.map(i => ({type:"image", source:{type:"base64", media_type:i.mime, data:i.b64}})), {type:"text", text:prompt}] : prompt}]})},
+      (j, add) => { if (j.type === "error") throw errOf(j.error, "Ошибка Claude");
+        if (j.type === "content_block_delta" && j.delta?.type === "text_delta") add(j.delta.text); });
+    return r.json ? (r.json.content || []).filter(b => b.type === "text").map(b => b.text).join("") : r.text;
   }
+  throw new Error("Неизвестный поставщик: " + p.provider);
 }
 function explain(e, p){
   const m = e.message || String(e), who = friendly(p), svc = PROVIDERS[p.provider].title;
@@ -503,7 +518,7 @@ function backupsFor(p, shared){
   const out = [], k = settings.keys, add = (provider, model) => { const id = provider + "|" + model;
     if (model && k[provider] && !taken.has(famKey({provider, model})) && !runDead.has(id) && !runDead.has(provider + "|*") && id !== mid(p) && !out.some(o => mid(o) === id)) out.push({...p, provider, model}); };
   const sub = runSub[p.id]; if (sub && !shared){ const [pr, ...m] = sub.split("|"); add(pr, m.join("|")); }
-  const gem = (fetchedModels.gemini?.length ? fetchedModels.gemini : PROVIDERS.gemini.models).filter(m => /flash|pro/.test(m));
+  const gem = fetchedModels.gemini?.length ? fetchedModels.gemini : PROVIDERS.gemini.models;
   const orl = [...(fetchedModels.openrouter || []).filter(m => m !== OR_AUTO).slice(0, 6), OR_AUTO];  // «Авто» — в конце: может оказаться моделью другой роли
   if (p.provider === "openrouter"){ orl.forEach(m => add("openrouter", m)); gem.forEach(m => add("gemini", m)); }
   else { gem.forEach(m => add("gemini", m)); orl.forEach(m => add("openrouter", m)); }
@@ -597,16 +612,21 @@ async function listPaidOrGemini(pid, key){
   if (pid === "gemini"){
     const j = await httpJson("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", {headers:{"x-goog-api-key":key}});
     return j.models.filter(m => (m.supportedGenerationMethods || []).includes("generateContent"))
-      .map(m => m.name.replace("models/", "")).filter(x => /^gemini/.test(x) && !/embedding|image|tts|audio|live|robotics|computer|exp|learnlm|nano|banana/.test(x))
+      .map(m => m.name.replace("models/", "")).filter(x => /^gemini/.test(x) && !/embedding|image|tts|audio|live|robotics|computer|exp|learnlm|nano|banana|transcribe|omni|decision|translate/.test(x))
       .sort((a, b) => rankGem(a) - rankGem(b));
   }
   if (pid === "openai"){
     const j = await httpJson("https://api.openai.com/v1/models", {headers:{"Authorization":"Bearer " + key}});
-    return j.data.map(m => m.id).filter(x => /^(gpt|o\d|chatgpt)/.test(x) && !/audio|realtime|tts|transcribe|image|search|embedding/.test(x)).sort().reverse();
+    const v = id => parseFloat((id.match(/^gpt-(\d+(?:\.\d+)?)/) || [0, 0])[1]);
+    const dated = id => /\d{4}-\d{2}-\d{2}|-\d{4}$/.test(id) ? 1 : 0;
+    const soon = Date.now() + 7 * 864e5;   // модели, которые OpenAI отключает в ближайшую неделю, не предлагаем
+    return j.data.filter(m => !(m.shutdown_date && (typeof m.shutdown_date === "number" ? m.shutdown_date * 1000 : Date.parse(m.shutdown_date)) < soon)).map(m => m.id)
+      .filter(x => /^gpt-\d/.test(x) && !/audio|realtime|tts|transcribe|image|search|embedding|codex|instruct|chat-latest|oss|cyber|live|rosalind/.test(x))
+      .sort((a, b) => dated(a) - dated(b) || v(b) - v(a) || a.length - b.length);
   }
   if (pid === "anthropic"){
     const j = await httpJson("https://api.anthropic.com/v1/models?limit=100", {headers:{"x-api-key":key, "anthropic-version":"2023-06-01", "anthropic-dangerous-direct-browser-access":"true"}});
-    return j.data.map(m => m.id);
+    return j.data.map(m => m.id).filter(x => /^claude/.test(x));   // уже от новых к старым
   }
 }
 
@@ -641,19 +661,25 @@ async function ensureFreeModels(force){
   orPs.forEach(p => { if (!fetchedModels.openrouter.includes(p.model)) p.model = ""; });
   LS.set("council.models2", fetchedModels); autoAssignModels();
 }
-/* Google тоже переименовывает модели (gemini-2.5-flash → …) — сверяемся со списком по ключу */
-async function ensureGeminiModels(force){
-  const key = settings.keys.gemini; if (!key) return;
-  const stale = !fetchedModels.gemini?.length || Date.now() - (fetchedModels.gemFetchedAt || 0) > 6 * 3600e3;
-  if (stale || force){
-    try { fetchedModels.gemini = await listPaidOrGemini("gemini", key); fetchedModels.gemFetchedAt = Date.now(); } catch(e){ console.warn(e); return; }
-  }
-  const list = fetchedModels.gemini; if (!list?.length) return;
-  settings.participants.forEach(p => { if (p.provider === "gemini" && !list.includes(p.model)){
-    const lite = /lite/.test(p.model), pro = /pro/.test(p.model);
-    p.model = list.find(m => lite ? /lite/.test(m) : pro ? /pro/.test(m) : /flash/.test(m) && !/lite/.test(m)) || list[0]; } });
+/* Google, OpenAI и Anthropic тоже переименовывают модели — сверяемся со списком по ключу и меняем пропавшие */
+const TIERS = {gemini:["lite", "pro", "flash"], anthropic:["haiku", "opus", "sonnet"], openai:["luna", "terra", "astra", "sol"]};
+const OPENAI_MAP = {nano:"luna", mini:"terra", pro:"astra"};   // старые gpt-5-* → новые gpt-6-*
+async function ensureKeyModels(force){
+  await Promise.all(["gemini", "openai", "anthropic"].map(async pid => {
+    const key = settings.keys[pid]; if (!key) return;
+    const stale = !fetchedModels[pid]?.length || Date.now() - (fetchedModels[pid + "At"] || 0) > 6 * 3600e3;
+    if (stale || force){
+      try { fetchedModels[pid] = await listPaidOrGemini(pid, key); fetchedModels[pid + "At"] = Date.now(); } catch(e){ console.warn(e); return; }
+    }
+    const list = fetchedModels[pid]; if (!list?.length) return;
+    settings.participants.forEach(p => { if (p.provider === pid && !list.includes(p.model)){
+      const old = p.model || "", mapped = pid === "openai" ? (Object.entries(OPENAI_MAP).find(([o]) => old.includes(o))?.[1] || (/luna|terra|astra|sol/.exec(old)?.[0]) || "sol") : null;
+      const tier = mapped || TIERS[pid].find(t => old.includes(t));
+      p.model = (tier ? list.find(m => m.includes(tier)) : list.find(m => !TIERS[pid].some(t => m.includes(t)))) || list[0]; } });
+  }));
   LS.set("council.models2", fetchedModels); autoAssignModels();
 }
+const ensureGeminiModels = ensureKeyModels;
 
 /* ================= Логика совета ================= */
 const LEN = {short:"Реплика — до 120 слов, как в живом разговоре.", medium:"Реплика — до 250 слов.", long:""};
@@ -786,28 +812,24 @@ async function thumbOf(dataUrl){ return imageToJpeg(dataUrl, 96); }
 
 /* Описание картинок — моделью со зрением (Gemini бесплатно, либо ChatGPT/Claude) */
 async function describeImages(dataUrls, task){
-  const prov = ["gemini", "openai", "anthropic"].find(pid => settings.keys[pid]);
-  if (!prov) throw new Error("Чтобы ИИ увидели картинку, нужен ключ Gemini (бесплатный) — ⚙️ Настройки.");
+  const k = settings.keys;
+  if (!k.gemini && !k.openai && !k.anthropic && !k.openrouter) throw new Error("Чтобы ИИ увидели картинку, нужен ключ Gemini (бесплатный) — ⚙️ Настройки.");
   const prompt = `Пользователь приложил изображение(я) к задаче${task ? ": «" + task.slice(0, 300) + "»" : ""}. Опиши подробно всё, что на нём видно и важно для задачи. Если есть текст, таблицы, цифры — перепиши их дословно. Пиши на русском.`;
-  const parts = dataUrls.map(u => ({mime: u.slice(5, u.indexOf(";")), b64: u.slice(u.indexOf(",") + 1)}));
-  const key = settings.keys[prov];
-  if (prov === "gemini"){
-    const model = (fetchedModels.gemini || []).find(m => /flash/.test(m) && !/lite/.test(m)) || "gemini-flash-latest";
-    const j = await httpJson(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {method:"POST",
-      headers:{"x-goog-api-key":key, "content-type":"application/json"},
-      body: JSON.stringify({contents:[{role:"user", parts:[...parts.map(p => ({inlineData:{mimeType:p.mime, data:p.b64}})), {text:prompt}]}]})});
-    return (j.candidates?.[0]?.content?.parts || []).filter(x => !x.thought).map(x => x.text || "").join("");
+  const imgs = dataUrls.map(u => ({url:u, mime:u.slice(5, u.indexOf(";")), b64:u.slice(u.indexOf(",") + 1)}));
+  // по очереди: Gemini → ChatGPT → Claude → бесплатные «зрячие» модели OpenRouter
+  const gem = fetchedModels.gemini?.length ? fetchedModels.gemini : PROVIDERS.gemini.models;
+  const cands = [
+    ...(k.gemini ? gem.slice(0, 3).map(model => ({provider:"gemini", model})) : []),
+    ...(k.openai && !isProvDead("openai") ? [{provider:"openai", model: settings.participants.find(p => p.provider === "openai")?.model || PROVIDERS.openai.models[0]}] : []),
+    ...(k.anthropic && !isProvDead("anthropic") ? [{provider:"anthropic", model: settings.participants.find(p => p.provider === "anthropic")?.model || PROVIDERS.anthropic.models[0]}] : []),
+    ...(k.openrouter ? (fetchedModels.orVision || []).slice(0, 3).map(model => ({provider:"openrouter", model})) : []),
+  ];
+  let last;
+  for (const c of cands){
+    try { const t = (await callModel(c, "Ты внимательно и точно описываешь изображения.", prompt, null, imgs) || "").trim(); if (t) return t; }
+    catch(e){ last = e; console.warn("описание картинки:", c.model, e.message); }
   }
-  if (prov === "openai"){
-    const model = settings.participants.find(p => p.provider === "openai")?.model || "gpt-5-mini";
-    const j = await httpJson("https://api.openai.com/v1/chat/completions", {method:"POST", headers:{"Authorization":"Bearer " + key, "content-type":"application/json"},
-      body: JSON.stringify({model, messages:[{role:"user", content:[{type:"text", text:prompt}, ...dataUrls.map(u => ({type:"image_url", image_url:{url:u}}))]}]})});
-    return j.choices?.[0]?.message?.content || "";
-  }
-  const model = settings.participants.find(p => p.provider === "anthropic")?.model || "claude-haiku-5-5";
-  const j = await httpJson("https://api.anthropic.com/v1/messages", {method:"POST", headers:{"x-api-key":key, "anthropic-version":"2023-06-01", "content-type":"application/json", "anthropic-dangerous-direct-browser-access":"true"},
-    body: JSON.stringify({model, max_tokens:4000, messages:[{role:"user", content:[...parts.map(p => ({type:"image", source:{type:"base64", media_type:p.mime, data:p.b64}})), {type:"text", text:prompt}]}]})});
-  return (j.content || []).filter(b => b.type === "text").map(b => b.text).join("");
+  throw last || new Error("Ни одна модель не смогла описать картинку");
 }
 
 async function describeSafe(urls){
