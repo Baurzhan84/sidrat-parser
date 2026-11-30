@@ -204,7 +204,7 @@ a{color:var(--accent)}
     <select class="f-input" id="theme"><option value="">Как в системе</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select>
   </div>
   <p class="small">Ключи хранятся только на этом телефоне и отправляются напрямую в Google, OpenRouter, OpenAI и Anthropic.</p>
-  <p class="small" style="text-align:center;opacity:.7">Версия 19 · 30.11.2026</p>
+  <p class="small" style="text-align:center;opacity:.7">Версия 20 · 30.11.2026</p>
 </div></div>
 
 <!-- Участники и роли -->
@@ -515,13 +515,16 @@ function takenBy(p){
 }
 function backupsFor(p, shared){
   const taken = shared ? new Set() : takenBy(p);
-  const out = [], k = settings.keys, add = (provider, model) => { const id = provider + "|" + model;
-    if (model && k[provider] && !taken.has(famKey({provider, model})) && !runDead.has(id) && !runDead.has(provider + "|*") && id !== mid(p) && !out.some(o => mid(o) === id)) out.push({...p, provider, model}); };
+  // по одной модели из каждой «семьи», и не своей: если перегружена Gemini Flash, её другие версии тоже перегружены
+  const fams = new Set([famKey(p)]);
+  const out = [], k = settings.keys, add = (provider, model) => { const id = provider + "|" + model, fk = famKey({provider, model});
+    if (model && k[provider] && !taken.has(fk) && !fams.has(fk) && !runDead.has(id) && !runDead.has(provider + "|*") && !runDead.has("fam|" + fk)){ fams.add(fk); out.push({...p, provider, model}); } };
   const sub = runSub[p.id]; if (sub && !shared){ const [pr, ...m] = sub.split("|"); add(pr, m.join("|")); }
   const gem = fetchedModels.gemini?.length ? fetchedModels.gemini : PROVIDERS.gemini.models;
   const orl = [...(fetchedModels.openrouter || []).filter(m => m !== OR_AUTO).slice(0, 6), OR_AUTO];  // «Авто» — в конце: может оказаться моделью другой роли
-  if (p.provider === "openrouter"){ orl.forEach(m => add("openrouter", m)); gem.forEach(m => add("gemini", m)); }
-  else { gem.forEach(m => add("gemini", m)); orl.forEach(m => add("openrouter", m)); }
+  // чередуем Google и OpenRouter: если у одного сбой, ответит другой
+  const A = p.provider === "gemini" ? ["openrouter", orl] : ["gemini", gem], B = p.provider === "gemini" ? ["gemini", gem] : ["openrouter", orl];
+  for (let i = 0; i < Math.max(gem.length, orl.length); i++){ if (A[1][i]) add(A[0], A[1][i]); if (B[1][i]) add(B[0], B[1][i]); }
   return out.slice(0, 5);
 }
 /* Поставщики без денег/с неверным ключом — помним 6 часов, чтобы сразу отдавать роль запасной модели */
@@ -533,7 +536,8 @@ async function ask(p, system, prompt, signal, images = [], shared = false){
   const chain = [p, ...backupsFor(p, shared)];
   for (let idx = 0; idx < chain.length; idx++){
     const q = chain[idx], id = q.provider + "|" + q.model;
-    if (runDead.has(id) || runDead.has(q.provider + "|*")){ if (idx === 0) first ||= runErr[id] || runErr[q.provider + "|*"] || null; continue; }
+    const fk = "fam|" + famKey(q);
+    if (runDead.has(id) || runDead.has(q.provider + "|*") || runDead.has(fk)){ if (idx === 0) first ||= runErr[id] || runErr[q.provider + "|*"] || runErr[fk] || null; continue; }
     let imgs = canSee(q) ? images : [];
     const tries = idx === 0 ? 2 : 1;
     for (let t = 0; t < tries; t++){
@@ -550,8 +554,9 @@ async function ask(p, system, prompt, signal, images = [], shared = false){
         if (isDead(e)){ const whole = /credit|billing|quota|payment|api key|unauthorized|key/i.test(e.message) || [401, 402, 403].includes(e.status), dk = whole ? q.provider + "|*" : id;
           runDead.add(dk); runErr[dk] = {e, p:q}; if (whole && !PROVIDERS[q.provider].free) markDeadProv(q.provider, true); }
         else if (isTransient(e) && t < tries - 1){ await sleep(4000, signal); continue; }
-        else if (isTransient(e)){ runDead.add(id); runErr[id] = {e, p:q}; }
-        if (idx) tried.push(`${friendly(q)} — ${shortWhy({e})}`);
+        else if (isTransient(e)){ runDead.add(id); runErr[id] = {e, p:q}; if (/high demand|overload|unavailable/i.test(e.message) || e.status === 503) { runDead.add("fam|" + famKey(q)); runErr["fam|" + famKey(q)] = {e, p:q}; } }
+        if (e.status === 404 && fetchedModels[q.provider]?.includes(q.model)){ fetchedModels[q.provider] = fetchedModels[q.provider].filter(m => m !== q.model); LS.set("council.models2", fetchedModels); }
+        if (idx) tried.push(`${friendly(q)} (${shortModel(q.model)}) — ${shortWhy({e})}`);
         break;
       }
     }
