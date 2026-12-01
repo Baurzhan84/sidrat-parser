@@ -196,6 +196,8 @@ a{color:var(--accent)}
       <option value="medium">Средне (до ~250 слов)</option>
       <option value="long">Подробно (без ограничений)</option>
     </select>
+    <label class="f" style="display:flex;align-items:center;gap:10px;margin-top:12px"><input type="checkbox" id="web" style="width:20px;height:20px"> 🔎 Gemini ищет в интернете и даёт ссылки на источники</label>
+    <div class="small">Найденное с источниками видят все участники. Работает с ключом Gemini (бесплатно, с дневным лимитом).</div>
     <label class="f">Общие указания для всех (необязательно)</label>
     <textarea class="f-input" id="common" placeholder="Например: отвечайте простым языком; я новичок в этой теме"></textarea>
   </div>
@@ -204,7 +206,7 @@ a{color:var(--accent)}
     <select class="f-input" id="theme"><option value="">Как в системе</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select>
   </div>
   <p class="small">Ключи хранятся только на этом телефоне и отправляются напрямую в Google, OpenRouter, OpenAI и Anthropic.</p>
-  <p class="small" style="text-align:center;opacity:.7">Версия 20 · 30.11.2026</p>
+  <p class="small" style="text-align:center;opacity:.7">Версия 21 · 01.12.2026</p>
 </div></div>
 
 <!-- Участники и роли -->
@@ -296,6 +298,17 @@ const LS = {
   set(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){ console.warn(e); if (typeof toast === "function") toast("Память приложения заполнена — удалите старые чаты (☰)"); } },
 };
 const uid = () => "p" + Math.random().toString(36).slice(2, 9);
+/* Имя участника в обсуждении: первое слово роли; если у двоих одинаковое — берём больше слов, иначе добавляем номер */
+function nameOf(p){
+  const ps = settings.participants, i = ps.indexOf(p);
+  const short = roleName(p.role);
+  if (!ps.some((x, k) => k !== i && x.on && roleName(x.role) === short)) return short;
+  const words = r => (r || "").replace(/[:—–(].*$/, "").replace(/[.,;!?]/g, " ").trim().split(/\s+/).slice(0, 3).join(" ");
+  const long = words(p.role);
+  const longName = long ? long.charAt(0).toUpperCase() + long.slice(1) : short;
+  const sameLong = ps.some((x, k) => k !== i && x.on && words(x.role).toLowerCase() === long.toLowerCase());
+  return sameLong || longName === short ? `${short} ${i + 1}` : longName;
+}
 const roleName = r => { const n = (r || "").split(/[:—–(.,]/)[0].trim(); return n ? n.charAt(0).toUpperCase() + n.slice(1) : "Участник"; };
 
 function defaultParticipants(){
@@ -308,7 +321,7 @@ function defaultParticipants(){
 }
 function loadSettings(){
   const s = LS.get("council.settings", null) || {};
-  const out = {keys:{}, participants:null, rounds:2, finalizer:"", common:"", theme:"", replyLen:"short", customPresets:{}};
+  const out = {keys:{}, participants:null, rounds:2, finalizer:"", common:"", theme:"", replyLen:"short", customPresets:{}, web:true};
   Object.assign(out, s);
   out.keys = Object.assign({gemini:"", openrouter:"", openai:"", anthropic:""}, s.keys || {});
   if (s.agents){ // миграция со старой версии (Claude/ChatGPT/Gemini)
@@ -451,16 +464,21 @@ async function callModel(p, system, prompt, signal, images = []){
   const userContent = images.length ? [{type:"text", text:prompt}, ...images.map(i => ({type:"image_url", image_url:{url:i.url}}))] : prompt;
   const chat = [{role:"system", content:system}, {role:"user", content:userContent}];
   if (p.provider === "gemini"){
-    let finish = "";
+    let finish = ""; const src = new Map();
+    const web = settings.web !== false && !p.noWeb && !LS.get("council.gemNoWeb", {})[p.model];
     const gtext = c => (c?.content?.parts || []).filter(x => !x.thought).map(x => x.text || "").join("");
     const r = await streamCall(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(p.model)}:streamGenerateContent?alt=sse`, {
       method:"POST", signal, headers:{"x-goog-api-key":key, "content-type":"application/json"},
-      body: JSON.stringify({systemInstruction:{parts:[{text:system}]}, contents:[{role:"user", parts:[...images.map(i => ({inlineData:{mimeType:i.mime, data:i.b64}})), {text:prompt}]}]})},
+      body: JSON.stringify({systemInstruction:{parts:[{text:system + (web ? "\nЕсли нужны факты — найди их в интернете (Google Search) и опирайся на найденное." : "")}]},
+        contents:[{role:"user", parts:[...images.map(i => ({inlineData:{mimeType:i.mime, data:i.b64}})), {text:prompt}]}], ...(web ? {tools:[{google_search:{}}]} : {})})},
       (j, add) => { if (j.error) throw errOf(j.error, "Ошибка Gemini"); const c = j.candidates?.[0]; add(gtext(c)); if (c?.finishReason) finish = c.finishReason;
+        (c?.groundingMetadata?.groundingChunks || []).forEach(g => { if (g.web?.uri) src.set(g.web.uri, g.web.title || g.web.uri); });
         if (j.promptFeedback?.blockReason) finish = j.promptFeedback.blockReason; });
+    if (r.json) [].concat(r.json || []).forEach(x => (x.candidates?.[0]?.groundingMetadata?.groundingChunks || []).forEach(g => { if (g.web?.uri) src.set(g.web.uri, g.web.title || g.web.uri); }));
     const t = r.json ? [].concat(r.json || []).map(x => gtext(x.candidates?.[0])).join("") : r.text;
     if (!t.trim() && finish && finish !== "STOP") throw new Error("Gemini не ответил: " + finish);
-    return t;
+    const links = [...src].slice(0, 6).map(([u, title]) => `- [${title.replace(/[\[\]]/g, "")}](${u})`).join("\n");
+    return links && t.trim() ? t + "\n\n🔎 Источники (Google):\n" + links : t;
   }
   if (p.provider === "openrouter" || p.provider === "openai"){
     const url = p.provider === "openai" ? "https://api.openai.com/v1/chat/completions" : "https://openrouter.ai/api/v1/chat/completions";
@@ -488,7 +506,7 @@ async function callModel(p, system, prompt, signal, images = []){
 }
 function explain(e, p){
   const m = e.message || String(e), who = friendly(p), svc = PROVIDERS[p.provider].title;
-  if (e.status !== 429 && /credit balance|purchase credits|billing|insufficient_quota|exceeded your current quota|payment/i.test(m))
+  if ((e.status !== 429 || !PROVIDERS[p.provider].free) && /credit balance|purchase credits|billing|insufficient_quota|exceeded your current quota|payment/i.test(m))
     return `У ${svc} закончились деньги на балансе. Пополните его (${p.provider === "anthropic" ? "console.anthropic.com → Billing" : "platform.openai.com → Billing"}) или выберите для этой роли бесплатную модель в 🎭.`;
   if (/data policy|No endpoints found/i.test(m)) return "OpenRouter не пускает к бесплатным моделям. На openrouter.ai откройте Settings → Privacy и разрешите бесплатные модели (Free endpoints).";
   if (/high demand|overload|unavailable/i.test(m) || e.status === 503) return `${who} сейчас перегружена (много запросов у всех). Это временно — попробуйте через пару минут или выберите другую модель в 🎭.`;
@@ -501,7 +519,8 @@ function explain(e, p){
   return m;
 }
 /* Ошибки, после которых эту модель в текущем обсуждении больше не пробуем */
-const isDead = e => e.status !== 429 && !(e.status >= 500) && /credit balance|purchase credits|billing|insufficient_quota|exceeded your current quota|payment|api key|unauthorized|invalid.*key|permission/i.test(e.message) || [401,402,403,404].includes(e.status);
+const noMoney = (e, q) => q && !PROVIDERS[q.provider].free && /insufficient_quota|credit balance|purchase credits|billing|exceeded your current quota/i.test(e.message);
+const isDead = (e, q) => noMoney(e, q) || e.status !== 429 && !(e.status >= 500) && /credit balance|purchase credits|billing|insufficient_quota|exceeded your current quota|payment|api key|unauthorized|invalid.*key|permission/i.test(e.message) || [401,402,403,404].includes(e.status);
 const isTransient = e => e.status === 429 || e.status >= 500 || /overload|high demand|unavailable|Provider returned error|rate limit|Failed to fetch|NetworkError|network error|Load failed|timeout|пустой ответ/i.test(e.message);
 let runDead = new Set();   // "provider|model" или "provider|*" — недоступны в этом обсуждении
 let runErr = {};           // почему они недоступны
@@ -533,7 +552,7 @@ function markDeadProv(pid, on){ const d = deadProv(); if (on) d[pid] = Date.now(
 const isProvDead = pid => Date.now() - (deadProv()[pid] || 0) < 6 * 3600e3;
 async function ask(p, system, prompt, signal, images = [], shared = false){
   let first = null; const tried = [];
-  const chain = [p, ...backupsFor(p, shared)];
+  const chain = [{...p}, ...backupsFor(p, shared)];   // копия: пометки вроде noWeb не попадают в настройки
   for (let idx = 0; idx < chain.length; idx++){
     const q = chain[idx], id = q.provider + "|" + q.model;
     const fk = "fam|" + famKey(q);
@@ -546,17 +565,21 @@ async function ask(p, system, prompt, signal, images = [], shared = false){
         if (!txt) throw new Error("пустой ответ");
         if (idx && !shared) runSub[p.id] = mid(q);   // эта запасная закреплена за ролью до конца обсуждения
         if (deadProv()[q.provider]) markDeadProv(q.provider, false);
-        return {text: txt, saw: imgs.length > 0, via: idx ? q : null, why: idx ? shortWhy(first) : ""};
+        return {text: txt, saw: imgs.length > 0, via: idx ? q : null, why: idx ? (first && noMoney(first.e, first.p) ? "нет баланса" : shortWhy(first)) : ""};
       } catch(e){
         if (e.name === "AbortError") throw e;
-        if (imgs.length && e.status >= 400 && e.status < 500 && e.status !== 429 && /image|vision|multimodal|modalit|support/i.test(e.message)){ imgs = []; t--; continue; }
+        if (imgs.length && e.status >= 400 && e.status < 500 && e.status !== 429 && /image|vision|multimodal|modalit|support/i.test(e.message) && !/search|ground|tool/i.test(e.message)){ imgs = []; t--; continue; }
+        // поиск Google не поддерживается этой моделью или кончился его лимит — отвечаем без поиска
+        if (q.provider === "gemini" && settings.web !== false && !q.noWeb && (e.status === 400 || e.status === 429) && /search|ground|tool/i.test(e.message)){
+          if (e.status === 400){ const nw = LS.get("council.gemNoWeb", {}); nw[q.model] = true; LS.set("council.gemNoWeb", nw); }
+          q.noWeb = true; t--; continue; }
         first ||= {e, p:q};
-        if (isDead(e)){ const whole = /credit|billing|quota|payment|api key|unauthorized|key/i.test(e.message) || [401, 402, 403].includes(e.status), dk = whole ? q.provider + "|*" : id;
+        if (isDead(e, q)){ const whole = /credit|billing|quota|payment|api key|unauthorized|key/i.test(e.message) || [401, 402, 403].includes(e.status), dk = whole ? q.provider + "|*" : id;
           runDead.add(dk); runErr[dk] = {e, p:q}; if (whole && !PROVIDERS[q.provider].free) markDeadProv(q.provider, true); }
         else if (isTransient(e) && t < tries - 1){ await sleep(4000, signal); continue; }
         else if (isTransient(e)){ runDead.add(id); runErr[id] = {e, p:q}; if (/high demand|overload|unavailable/i.test(e.message) || e.status === 503) { runDead.add("fam|" + famKey(q)); runErr["fam|" + famKey(q)] = {e, p:q}; } }
         if (e.status === 404 && fetchedModels[q.provider]?.includes(q.model)){ fetchedModels[q.provider] = fetchedModels[q.provider].filter(m => m !== q.model); LS.set("council.models2", fetchedModels); }
-        if (idx) tried.push(`${friendly(q)} (${shortModel(q.model)}) — ${shortWhy({e})}`);
+        if (idx) tried.push(`${friendly(q)} (${shortModel(q.model)}) — ${noMoney(e, q) ? "нет баланса" : shortWhy({e})}`);
         break;
       }
     }
@@ -689,8 +712,9 @@ const ensureGeminiModels = ensureKeyModels;
 /* ================= Логика совета ================= */
 const LEN = {short:"Реплика — до 120 слов, как в живом разговоре.", medium:"Реплика — до 250 слов.", long:""};
 function systemPrompt(p){
-  const others = active().filter(x => x !== p).map(x => `- ${roleName(x.role)}: ${x.role}`).join("\n") || "- (нет)";
-  return `Ты — участник по имени «${roleName(p.role)}» в рабочем совете, где несколько участников вместе решают задачу пользователя.
+  const others = active().filter(x => x !== p).map(x => `- ${nameOf(x)}: ${x.role}`).join("\n") || "- (нет)";
+  const firstOther = active().find(x => x !== p);
+  return `Ты — участник по имени «${nameOf(p)}» в рабочем совете, где несколько участников вместе решают задачу пользователя.
 
 ТВОЯ РОЛЬ: ${p.role}
 Полностью вживись в роль: думай, оценивай и говори так, как это делал бы настоящий человек этой роли или профессии.
@@ -699,7 +723,7 @@ function systemPrompt(p){
 ${others}
 ${settings.common ? "\nОБЩИЕ УКАЗАНИЯ ПОЛЬЗОВАТЕЛЯ: " + settings.common + "\n" : ""}
 КАК ВЕСТИ ОБСУЖДЕНИЕ:
-- Это живой разговор. Обращайся к коллегам по имени («${roleName(others.split("\n")[0]?.replace(/^- /, "") || "Коллега")}, ты не учёл…»).
+- Это живой разговор. Обращайся к коллегам по имени («${firstOther ? nameOf(firstOther) : "Коллега"}, ты не учёл…»).
 - Отвечай на вопросы и замечания, адресованные тебе. Можешь задать вопрос конкретному коллеге — он ответит в свой ход.
 - Не соглашайся из вежливости: если видишь ошибку — спорь по существу; если согласен — скажи одной фразой и добавь новое.
 - Не повторяй сказанное. Правки пользователя важнее мнений участников.
@@ -748,19 +772,19 @@ async function runCouncil(mode, rounds){
       push(c, {type:"round", text:`Раунд ${r} из ${rounds}`});
       let ok = 0;
       for (const p of ps){
-        showTyping(roleName(p.role)); BG.update(`Раунд ${r} из ${rounds}: говорит ${roleName(p.role)}`);
-        const res = await ask(p, systemPrompt(p), `${transcript(c)}\n---\nТВОЙ ХОД, ${roleName(p.role)}. ${instr}`, signal, imgs);
+        showTyping(nameOf(p)); BG.update(`Раунд ${r} из ${rounds}: говорит ${nameOf(p)}`);
+        const res = await ask(p, systemPrompt(p), `${transcript(c)}\n---\nТВОЙ ХОД, ${nameOf(p)}. ${instr}`, signal, imgs);
         if (!res.error) ok++;
-        push(c, {type:"agent", pid:p.id, name:roleName(p.role), role:p.role, color:colorOf(p), model:label(p, res), text:res.text, error:res.error});
+        push(c, {type:"agent", pid:p.id, name:nameOf(p), role:p.role, color:colorOf(p), model:label(p, res), text:res.text, error:res.error});
       }
       if (!ok){ push(c, {type:"round", text:"Никто не смог ответить — нажмите «🔁 Повторить» чуть позже"}); return; }
     }
     const fin = ps.find(p => p.id === settings.finalizer && !runDead.has(p.provider + "|*")) || ps.find(p => !runDead.has(p.provider + "|*")) || ps[0];
-    showTyping(roleName(fin.role), true); BG.update(`${roleName(fin.role)} собирает итог`);
+    showTyping(nameOf(fin), true); BG.update(`${nameOf(fin)} собирает итог`);
     const fsys = systemPrompt(fin).replace(/Реплика — до \d+ слов[^.]*\./, "");
     const res = await ask(fin, fsys, `${transcript(c)}\n---\nФИНАЛ. Собери ИТОГОВЫЙ результат для пользователя на основе всего обсуждения. Учти обоснованные замечания всех участников и ВСЕ правки пользователя. Выдай только готовый результат, без пересказа дискуссии и без ограничения длины. В конце добавь блок «Разногласия:» только если остались спорные моменты (1–3 пункта).`, signal, imgs, true);
-    push(c, res.error ? {type:"agent", name:roleName(fin.role), color:colorOf(fin), role:"итог", model:label(fin, res), text:res.text, error:true}
-                      : {type:"final", name:roleName(fin.role) + (res.via ? " (" + friendly(res.via) + ")" : ""), model:label(fin, res), text:res.text});
+    push(c, res.error ? {type:"agent", name:nameOf(fin), color:colorOf(fin), role:"итог", model:label(fin, res), text:res.text, error:true}
+                      : {type:"final", name:nameOf(fin) + (res.via ? " (" + friendly(res.via) + ")" : ""), model:label(fin, res), text:res.text});
   } catch(e){
     if (e.name === "AbortError") push(c, {type:"round", text:"⏹ Остановлено"});
     else push(c, {type:"agent", name:"Ошибка", color:"var(--danger)", text:"⚠️ " + e.message, error:true});
@@ -824,7 +848,7 @@ async function describeImages(dataUrls, task){
   // по очереди: Gemini → ChatGPT → Claude → бесплатные «зрячие» модели OpenRouter
   const gem = fetchedModels.gemini?.length ? fetchedModels.gemini : PROVIDERS.gemini.models;
   const cands = [
-    ...(k.gemini ? gem.slice(0, 3).map(model => ({provider:"gemini", model})) : []),
+    ...(k.gemini ? gem.slice(0, 3).map(model => ({provider:"gemini", model, noWeb:true})) : []),
     ...(k.openai && !isProvDead("openai") ? [{provider:"openai", model: settings.participants.find(p => p.provider === "openai")?.model || PROVIDERS.openai.models[0]}] : []),
     ...(k.anthropic && !isProvDead("anthropic") ? [{provider:"anthropic", model: settings.participants.find(p => p.provider === "anthropic")?.model || PROVIDERS.anthropic.models[0]}] : []),
     ...(k.openrouter ? (fetchedModels.orVision || []).slice(0, 3).map(model => ({provider:"openrouter", model})) : []),
@@ -1015,8 +1039,8 @@ function updateComposer(){
   const editing = c && !c.closed;
   input.placeholder = running ? "Совет обсуждает…" : editing ? "Напишите правку…" : "Опишите задачу…";
   $("#hint").textContent = running ? (window.Capacitor ? "Можно свернуть приложение — по готовности придёт уведомление. ■ — остановить" : "Нажмите ■, чтобы остановить") :
-    editing ? "Ваше сообщение станет правкой к итогу. Новая задача — через ☰." :
-    "🎭 " + (active().map(p => `${friendly(p)} — ${roleName(p.role).toLowerCase()}`).join(" · ") || "нет участников") + ` · раундов: ${settings.rounds} (нажмите, чтобы изменить)`;
+    editing ? "Ваше сообщение станет правкой к этому обсуждению. Другой вопрос — ↗ «＋ Новая задача» (нажмите)" :
+    "🎭 " + (active().map(p => `${friendly(p)} — ${nameOf(p).toLowerCase()}`).join(" · ") || "нет участников") + ` · раундов: ${settings.rounds} (нажмите, чтобы изменить)`;
 }
 async function copy(t){ try{ await navigator.clipboard.writeText(t); toast("Скопировано"); }catch{ $("#editorTitle").textContent = "Выделите и скопируйте"; $("#btnSaveEdit").style.display = "none"; $("#editorNote").style.display = "none"; $("#editor").value = t; openSheet("sheetEditor"); } }
 async function share(t){ if (navigator.share){ try{ await navigator.share({text:t}); }catch{} } else copy(t); }
@@ -1031,9 +1055,9 @@ function renderSettings(){
     <input class="f-input" type="password" autocomplete="off" data-key="${pid}" value="${esc(settings.keys[pid])}" placeholder="${P.keyHint}">
     <div class="small">${P.how}</div><div class="status" id="st-${pid}"></div>`; }).join("");
   const ps = settings.participants;
-  $("#finalizer").innerHTML = ps.map(p => `<option value="${p.id}" ${settings.finalizer === p.id ? "selected" : ""}>${esc(roleName(p.role))}</option>`).join("");
+  $("#finalizer").innerHTML = ps.map(p => `<option value="${p.id}" ${settings.finalizer === p.id ? "selected" : ""}>${esc(nameOf(p))}</option>`).join("");
   if (!ps.some(p => p.id === settings.finalizer)) $("#finalizer").selectedIndex = 0;
-  $("#rounds").value = settings.rounds; $("#common").value = settings.common; $("#theme").value = settings.theme; $("#replyLen").value = settings.replyLen;
+  $("#rounds").value = settings.rounds; $("#common").value = settings.common; $("#theme").value = settings.theme; $("#replyLen").value = settings.replyLen; $("#web").checked = settings.web !== false;
 }
 $("#btnCheck").onclick = async () => {
   LS.set("council.deadProv", {});   // после пополнения баланса — пробуем снова
@@ -1154,10 +1178,11 @@ document.addEventListener("input", e => {
   else if (el.id === "rounds"){ settings.rounds = +el.value; saveSettings(); updateComposer(); }
   else if (el.id === "finalizer"){ settings.finalizer = el.value; saveSettings(); }
   else if (el.id === "replyLen"){ settings.replyLen = el.value; saveSettings(); }
+  else if (el.id === "web"){ settings.web = el.checked; saveSettings(); }
   else if (el.id === "common"){ settings.common = el.value; saveSettings(); }
   else if (el.id === "theme"){ settings.theme = el.value; saveSettings(); applyTheme(); }
 });
-document.addEventListener("change", e => { if (["rounds","finalizer","replyLen","theme"].includes(e.target.id)) e.target.dispatchEvent(new Event("input", {bubbles:true})); });
+document.addEventListener("change", e => { if (["rounds","finalizer","replyLen","theme","web"].includes(e.target.id)) e.target.dispatchEvent(new Event("input", {bubbles:true})); });
 
 /* ================= Чаты ================= */
 function renderChats(){
@@ -1199,7 +1224,7 @@ document.querySelectorAll(".sheet").forEach(s => s.addEventListener("click", e =
 $("#btnSettings").onclick = () => openSheet("sheetSettings");
 $("#btnRoles").onclick = () => openSheet("sheetRoles");
 $("#btnChats").onclick = () => openSheet("sheetChats");
-$("#hint").onclick = () => { if (!running && !(cur() && !cur().closed)) openSheet("sheetRoles"); };
+$("#hint").onclick = () => { if (running) return; if (cur() && !cur().closed) $("#btnNew").click(); else openSheet("sheetRoles"); };
 $("#send").onclick = () => running ? running.abort() : send();
 const menu = $("#attachMenu");
 $("#btnAttach").onclick = e => { e.stopPropagation(); if (!running) menu.hidden = !menu.hidden; };
